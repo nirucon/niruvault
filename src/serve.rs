@@ -13,9 +13,20 @@ pub fn serve(store_path: &Path) -> io::Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     // Fault injection for the tests: end after this many bytes in or out.
-    let limit = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(u64::MAX);
-    let mut r = Limited { inner: stdin.lock(), left: limit("NIRUVAULT_FAULT_READ") };
-    let mut w = Limited { inner: stdout.lock(), left: limit("NIRUVAULT_FAULT_WRITE") };
+    let limit = |k: &str| {
+        std::env::var(k)
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(u64::MAX)
+    };
+    let mut r = Limited {
+        inner: stdin.lock(),
+        left: limit("NIRUVAULT_FAULT_READ"),
+    };
+    let mut w = Limited {
+        inner: stdout.lock(),
+        left: limit("NIRUVAULT_FAULT_WRITE"),
+    };
     let mut br = BufReader::with_capacity(1 << 20, &mut r);
     let mut bw = BufWriter::with_capacity(1 << 20, &mut w);
     let res = serve_on(&store, &mut br, &mut bw, Some(0));
@@ -62,13 +73,22 @@ fn err(e: impl ToString) -> Response {
 
 /// The request loop. `input_fd` is polled while watching (None in tests:
 /// the watch then ends after the first heads).
-pub fn serve_on<R: Read, W: Write>(store: &Store, r: &mut R, w: &mut W, input_fd: Option<i32>) -> io::Result<()> {
+pub fn serve_on<R: Read, W: Write>(
+    store: &Store,
+    r: &mut R,
+    w: &mut W,
+    input_fd: Option<i32>,
+) -> io::Result<()> {
     loop {
-        let Some((req, data)) = read_frame::<_, Request>(r)? else { return Ok(()) };
+        let Some((req, data)) = read_frame::<_, Request>(r)? else {
+            return Ok(());
+        };
         let resp = match req {
             Request::Hello { protocol, .. } => {
                 if protocol != PROTOCOL {
-                    err(format!("protocol {protocol} is not {PROTOCOL}: update NIRUVAULT on both sides"))
+                    err(format!(
+                        "protocol {protocol} is not {PROTOCOL}: update NIRUVAULT on both sides"
+                    ))
                 } else {
                     Response::Hello {
                         protocol: PROTOCOL,
@@ -78,8 +98,12 @@ pub fn serve_on<R: Read, W: Write>(store: &Store, r: &mut R, w: &mut W, input_fd
                     }
                 }
             }
-            Request::Heads => Response::Heads { projects: store.heads() },
-            Request::Log { project } => Response::Log { entries: store.read_log(&project) },
+            Request::Heads => Response::Heads {
+                projects: store.heads(),
+            },
+            Request::Log { project } => Response::Log {
+                entries: store.read_log(&project),
+            },
             Request::Get { hashes } => {
                 for h in hashes {
                     match store.get(&h) {
@@ -89,19 +113,30 @@ pub fn serve_on<R: Read, W: Write>(store: &Store, r: &mut R, w: &mut W, input_fd
                 }
                 Response::Done
             }
-            Request::Have { hashes } => Response::Lacking { hashes: hashes.into_iter().filter(|h| !store.has(h)).collect() },
+            Request::Have { hashes } => Response::Lacking {
+                hashes: hashes.into_iter().filter(|h| !store.has(h)).collect(),
+            },
             Request::Put { hash } => match store.put(&hash, &data) {
                 Ok(()) => Response::Ok,
                 Err(e) => err(e),
             },
-            Request::Commit { project, expected, kind, host, message, settles } => {
-                match store.commit(&project, expected, &kind, &host, &message, settles, &data) {
-                    Ok(CommitResult::Done(seq, version)) => Response::Committed { seq, version },
-                    Ok(CommitResult::Moved(head, trashed)) => Response::Moved { head, trashed },
-                    Err(e) => err(e),
-                }
-            }
-            Request::Keep { project, base, host } => match store.keep(&project, base, &host, &data) {
+            Request::Commit {
+                project,
+                expected,
+                kind,
+                host,
+                message,
+                settles,
+            } => match store.commit(&project, expected, &kind, &host, &message, settles, &data) {
+                Ok(CommitResult::Done(seq, version)) => Response::Committed { seq, version },
+                Ok(CommitResult::Moved(head, trashed)) => Response::Moved { head, trashed },
+                Err(e) => err(e),
+            },
+            Request::Keep {
+                project,
+                base,
+                host,
+            } => match store.keep(&project, base, &host, &data) {
                 Ok((seq, version)) => Response::Committed { seq, version },
                 Err(e) => err(e),
             },
@@ -109,7 +144,12 @@ pub fn serve_on<R: Read, W: Write>(store: &Store, r: &mut R, w: &mut W, input_fd
                 Ok(_) => Response::Ok,
                 Err(e) => err(e),
             },
-            Request::Lock { project, host, app, ttl } => match store.set_lock(&project, &host, &app, ttl) {
+            Request::Lock {
+                project,
+                host,
+                app,
+                ttl,
+            } => match store.set_lock(&project, &host, &app, ttl) {
                 Ok((lock, previous)) => Response::Locked { lock, previous },
                 Err(e) => err(e),
             },
@@ -117,13 +157,23 @@ pub fn serve_on<R: Read, W: Write>(store: &Store, r: &mut R, w: &mut W, input_fd
                 Ok(()) => Response::Ok,
                 Err(e) => err(e),
             },
-            Request::Trash { project, expected, host } => match store.trash(&project, expected, &host) {
+            Request::Trash {
+                project,
+                expected,
+                host,
+            } => match store.trash(&project, expected, &host) {
                 Ok(CommitResult::Done(seq, version)) => Response::Committed { seq, version },
                 Ok(CommitResult::Moved(head, trashed)) => Response::Moved { head, trashed },
                 Err(e) => err(e),
             },
             Request::Watch => {
-                write_frame(w, &Response::Heads { projects: store.heads() }, &[])?;
+                write_frame(
+                    w,
+                    &Response::Heads {
+                        projects: store.heads(),
+                    },
+                    &[],
+                )?;
                 w.flush()?;
                 match input_fd {
                     Some(fd) => return watch(store, w, fd),
@@ -170,7 +220,9 @@ fn watch<W: Write>(store: &Store, w: &mut W, input_fd: i32) -> io::Result<()> {
     let add = |path: &Path, wds: &mut HashMap<i32, String>, key: String| {
         let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap_or_default();
         // SAFETY: valid fd and NUL-terminated path.
-        let wd = unsafe { libc::inotify_add_watch(ifd.as_raw_fd(), c.as_ptr(), IN_MASK | libc::IN_ONLYDIR) };
+        let wd = unsafe {
+            libc::inotify_add_watch(ifd.as_raw_fd(), c.as_ptr(), IN_MASK | libc::IN_ONLYDIR)
+        };
         if wd >= 0 {
             wds.insert(wd, key);
         }
@@ -178,14 +230,26 @@ fn watch<W: Write>(store: &Store, w: &mut W, input_fd: i32) -> io::Result<()> {
     add(&projects, &mut wds, String::new());
     if let Ok(rd) = std::fs::read_dir(&projects) {
         for e in rd.flatten() {
-            add(&e.path(), &mut wds, e.file_name().to_string_lossy().to_string());
+            add(
+                &e.path(),
+                &mut wds,
+                e.file_name().to_string_lossy().to_string(),
+            );
         }
     }
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         let mut fds = [
-            libc::pollfd { fd: ifd.as_raw_fd(), events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: input_fd, events: libc::POLLIN, revents: 0 },
+            libc::pollfd {
+                fd: ifd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: input_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
         ];
         // SAFETY: valid pollfd array.
         let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, 600_000) };
@@ -218,8 +282,11 @@ fn watch<W: Write>(store: &Store, w: &mut W, input_fd: i32) -> io::Result<()> {
             while off + 16 <= got as usize {
                 let wd = i32::from_ne_bytes(buf[off..off + 4].try_into().unwrap_or([0; 4]));
                 let mask = u32::from_ne_bytes(buf[off + 4..off + 8].try_into().unwrap_or([0; 4]));
-                let len = u32::from_ne_bytes(buf[off + 12..off + 16].try_into().unwrap_or([0; 4])) as usize;
-                let name = String::from_utf8_lossy(&buf[off + 16..off + 16 + len]).trim_end_matches('\0').to_string();
+                let len = u32::from_ne_bytes(buf[off + 12..off + 16].try_into().unwrap_or([0; 4]))
+                    as usize;
+                let name = String::from_utf8_lossy(&buf[off + 16..off + 16 + len])
+                    .trim_end_matches('\0')
+                    .to_string();
                 off += 16 + len;
                 match wds.get(&wd).cloned() {
                     Some(k) if k.is_empty() => {
@@ -238,7 +305,13 @@ fn watch<W: Write>(store: &Store, w: &mut W, input_fd: i32) -> io::Result<()> {
         for key in changed {
             if let Some(name) = store.name_of_key(&key) {
                 if store.root.join("projects").join(&key).join("log").exists() {
-                    write_frame(w, &Response::Event { head: store.head(&name) }, &[])?;
+                    write_frame(
+                        w,
+                        &Response::Event {
+                            head: store.head(&name),
+                        },
+                        &[],
+                    )?;
                 }
             }
         }

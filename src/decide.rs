@@ -113,18 +113,54 @@ mod tests {
     fn the_table() {
         use Action::*;
         let s = |head, trashed| Server { head, trashed };
-        assert_eq!(decide(None, Local::Changed, s(None, false), false), Push(None));
-        assert_eq!(decide(None, Local::Missing, s(Some(h(1)), false), false), Pull(h(1)));
-        assert_eq!(decide(None, Local::Changed, s(Some(h(1)), false), false), Import);
-        assert_eq!(decide(Some(h(1)), Local::Same, s(Some(h(1)), false), false), Nothing);
-        assert_eq!(decide(Some(h(1)), Local::Changed, s(Some(h(1)), false), false), Push(Some(h(1))));
-        assert_eq!(decide(Some(h(1)), Local::Same, s(Some(h(2)), false), false), Pull(h(2)));
-        assert_eq!(decide(Some(h(1)), Local::Changed, s(Some(h(2)), false), false), Conflict);
-        assert_eq!(decide(Some(h(1)), Local::Changed, s(Some(h(2)), false), true), Merge);
-        assert_eq!(decide(Some(h(1)), Local::Missing, s(Some(h(1)), false), false), Trash(h(1)));
-        assert_eq!(decide(Some(h(1)), Local::Missing, s(Some(h(2)), false), false), Pull(h(2)));
-        assert_eq!(decide(Some(h(1)), Local::Same, s(Some(h(1)), true), false), RemoveLocal);
-        assert_eq!(decide(Some(h(1)), Local::Changed, s(Some(h(1)), true), false), Push(Some(h(1))));
+        assert_eq!(
+            decide(None, Local::Changed, s(None, false), false),
+            Push(None)
+        );
+        assert_eq!(
+            decide(None, Local::Missing, s(Some(h(1)), false), false),
+            Pull(h(1))
+        );
+        assert_eq!(
+            decide(None, Local::Changed, s(Some(h(1)), false), false),
+            Import
+        );
+        assert_eq!(
+            decide(Some(h(1)), Local::Same, s(Some(h(1)), false), false),
+            Nothing
+        );
+        assert_eq!(
+            decide(Some(h(1)), Local::Changed, s(Some(h(1)), false), false),
+            Push(Some(h(1)))
+        );
+        assert_eq!(
+            decide(Some(h(1)), Local::Same, s(Some(h(2)), false), false),
+            Pull(h(2))
+        );
+        assert_eq!(
+            decide(Some(h(1)), Local::Changed, s(Some(h(2)), false), false),
+            Conflict
+        );
+        assert_eq!(
+            decide(Some(h(1)), Local::Changed, s(Some(h(2)), false), true),
+            Merge
+        );
+        assert_eq!(
+            decide(Some(h(1)), Local::Missing, s(Some(h(1)), false), false),
+            Trash(h(1))
+        );
+        assert_eq!(
+            decide(Some(h(1)), Local::Missing, s(Some(h(2)), false), false),
+            Pull(h(2))
+        );
+        assert_eq!(
+            decide(Some(h(1)), Local::Same, s(Some(h(1)), true), false),
+            RemoveLocal
+        );
+        assert_eq!(
+            decide(Some(h(1)), Local::Changed, s(Some(h(1)), true), false),
+            Push(Some(h(1)))
+        );
     }
 
     /// Properties over every input: local work is never thrown away.
@@ -135,16 +171,26 @@ mod tests {
         for _ in 0..20_000 {
             let base = r.pick(&heads);
             let local = r.pick(&[Local::Missing, Local::Same, Local::Changed]);
-            let server = Server { head: r.pick(&heads), trashed: r.pick(&[false, true]) && true };
-            let server = Server { trashed: server.trashed && server.head.is_some(), ..server };
+            let server = Server {
+                head: r.pick(&heads),
+                trashed: r.pick(&[false, true]) && true,
+            };
+            let server = Server {
+                trashed: server.trashed && server.head.is_some(),
+                ..server
+            };
             let library = r.pick(&[false, true]);
             let a = decide(base, local, server, library);
-            let local_has_work = local == Local::Changed || (base.is_none() && local != Local::Missing);
+            let local_has_work =
+                local == Local::Changed || (base.is_none() && local != Local::Missing);
             if local_has_work {
                 // Something here that the server may not have: never pulled
                 // over, never removed.
                 assert!(
-                    matches!(a, Action::Push(_) | Action::Import | Action::Conflict | Action::Merge),
+                    matches!(
+                        a,
+                        Action::Push(_) | Action::Import | Action::Conflict | Action::Merge
+                    ),
                     "{base:?} {local:?} {server:?} -> {a:?}"
                 );
             }
@@ -152,9 +198,13 @@ mod tests {
                 // A push always builds on the head the server has.
                 Action::Push(e) => assert_eq!(e, server.head, "{base:?} {local:?} {server:?}"),
                 // A local copy is removed only when it is the trashed head.
-                Action::RemoveLocal => assert!(local == Local::Same && base == server.head && server.trashed),
+                Action::RemoveLocal => {
+                    assert!(local == Local::Same && base == server.head && server.trashed)
+                }
                 // Trash only what is the head and unchanged elsewhere.
-                Action::Trash(b) => assert!(Some(b) == server.head && !server.trashed && local == Local::Missing),
+                Action::Trash(b) => {
+                    assert!(Some(b) == server.head && !server.trashed && local == Local::Missing)
+                }
                 Action::Pull(v) => {
                     assert_eq!(Some(v), server.head);
                     assert!(local != Local::Changed);

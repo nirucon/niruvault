@@ -11,8 +11,14 @@ const BIN: &str = env!("CARGO_BIN_EXE_niruvault");
 
 fn tmp(tag: &str) -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
-    let base = std::env::var_os("NIRUVAULT_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let d = base.join(format!("nv-it-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let base = std::env::var_os("NIRUVAULT_TEST_TMP")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let d = base.join(format!(
+        "nv-it-{tag}-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
     d
@@ -30,9 +36,15 @@ impl Vault {
         self.dir.join("store")
     }
     fn host(&self, name: &str) -> Host {
-        let h = Host { name: name.into(), home: self.dir.join(name) };
+        let h = Host {
+            name: name.into(),
+            home: self.dir.join(name),
+        };
         fs::create_dir_all(h.home.join("Music/Reaper-projects")).unwrap();
-        h.configure(&format!("{BIN} serve --store '{}'", self.store().display()), 1);
+        h.configure(
+            &format!("{BIN} serve --store '{}'", self.store().display()),
+            1,
+        );
         h
     }
 }
@@ -82,7 +94,11 @@ impl Host {
 
     fn ok(&self, args: &[&str]) -> String {
         let o = self.run(args);
-        let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
         assert!(o.status.success(), "{} {args:?} failed:\n{text}", self.name);
         text
     }
@@ -152,15 +168,28 @@ fn a_project_travels_both_ways_and_whole() {
     let a = v.host("othala");
     let b = v.host("void3");
     let song = "TFO 2027";
-    write(&a.reaper(song), &[("TFO 2027.RPP", b"<REAPER_PROJECT v1"), ("Media/Åkerö take 1.wav", &[1u8; 300_000]), ("Media/x.wav.reapeaks", b"pk")]);
+    write(
+        &a.reaper(song),
+        &[
+            ("TFO 2027.RPP", b"<REAPER_PROJECT v1"),
+            ("Media/Åkerö take 1.wav", &[1u8; 300_000]),
+            ("Media/x.wav.reapeaks", b"pk"),
+        ],
+    );
     settle();
     a.sync();
     assert_eq!(a.project_status("reaper/TFO 2027"), "in-sync");
     b.sync();
     let tb = tree(&b.reaper(song));
-    assert_eq!(tb.get("TFO 2027.RPP").map(|v| v.as_slice()), Some(&b"<REAPER_PROJECT v1"[..]));
+    assert_eq!(
+        tb.get("TFO 2027.RPP").map(|v| v.as_slice()),
+        Some(&b"<REAPER_PROJECT v1"[..])
+    );
     assert!(tb.contains_key("Media/Åkerö take 1.wav"));
-    assert!(!tb.contains_key("Media/x.wav.reapeaks"), "caches never travel");
+    assert!(
+        !tb.contains_key("Media/x.wav.reapeaks"),
+        "caches never travel"
+    );
     // Changed on void3, comes back to othala.
     write(&b.reaper(song), &[("TFO 2027.RPP", b"<REAPER_PROJECT v2")]);
     fs::remove_file(b.reaper(song).join("Media/Åkerö take 1.wav")).unwrap();
@@ -168,12 +197,19 @@ fn a_project_travels_both_ways_and_whole() {
     b.sync();
     a.sync();
     let ta = tree(&a.reaper(song));
-    assert_eq!(ta.get("TFO 2027.RPP").map(|v| v.as_slice()), Some(&b"<REAPER_PROJECT v2"[..]));
+    assert_eq!(
+        ta.get("TFO 2027.RPP").map(|v| v.as_slice()),
+        Some(&b"<REAPER_PROJECT v2"[..])
+    );
     assert!(!ta.contains_key("Media/Åkerö take 1.wav"));
     assert!(ta.contains_key("Media/x.wav.reapeaks"), "local caches stay");
     // The history has both versions.
     let log = a.ok(&["log", "reaper/TFO 2027"]);
-    assert_eq!(log.lines().filter(|l| l.contains("saved")).count(), 2, "{log}");
+    assert_eq!(
+        log.lines().filter(|l| l.contains("saved")).count(),
+        2,
+        "{log}"
+    );
 }
 
 #[test]
@@ -192,7 +228,10 @@ fn changes_on_both_sides_keep_both_and_resolve_three_ways() {
     b.sync();
     assert_eq!(b.project_status("reaper/Song"), "conflict");
     // Nothing was touched on either side.
-    assert_eq!(fs::read(b.reaper("Song/Song.RPP")).unwrap(), b"niruxwork's edit");
+    assert_eq!(
+        fs::read(b.reaper("Song/Song.RPP")).unwrap(),
+        b"niruxwork's edit"
+    );
     assert!(b.ok(&["conflicts"]).contains("reaper/Song"));
     // Both: the other version beside it, mine the newest.
     let msg = b.ok(&["resolve", "reaper/Song", "both"]);
@@ -204,9 +243,15 @@ fn changes_on_both_sides_keep_both_and_resolve_three_ways() {
         .filter(|n| n.starts_with("Song (othala "))
         .collect();
     assert_eq!(sib.len(), 1);
-    assert_eq!(fs::read(b.reaper(&sib[0]).join("Song.RPP")).unwrap(), b"othala's edit");
+    assert_eq!(
+        fs::read(b.reaper(&sib[0]).join("Song.RPP")).unwrap(),
+        b"othala's edit"
+    );
     a.sync();
-    assert_eq!(fs::read(a.reaper("Song/Song.RPP")).unwrap(), b"niruxwork's edit");
+    assert_eq!(
+        fs::read(a.reaper("Song/Song.RPP")).unwrap(),
+        b"niruxwork's edit"
+    );
     assert!(a.reaper(&sib[0]).join("Song.RPP").exists());
     // Theirs: the vault's version replaces mine, mine stays a version.
     write(&a.reaper("Song"), &[("Song.RPP", b"A2")]);
@@ -241,7 +286,10 @@ fn the_first_import_never_overwrites_and_dedupes_identical_projects() {
     // The same project on two computers, a different one of the same name
     // on the third, and projects only one computer has.
     for h in [&a, &b] {
-        write(&h.reaper("Shared"), &[("Shared.RPP", b"same"), ("a.wav", &[3u8; 5000])]);
+        write(
+            &h.reaper("Shared"),
+            &[("Shared.RPP", b"same"), ("a.wav", &[3u8; 5000])],
+        );
     }
     write(&c.reaper("Shared"), &[("Shared.RPP", b"different")]);
     write(&a.reaper("Only A"), &[("Only A.RPP", b"a")]);
@@ -253,7 +301,10 @@ fn the_first_import_never_overwrites_and_dedupes_identical_projects() {
     c.sync();
     assert_eq!(b.project_status("reaper/Shared"), "in-sync");
     assert_eq!(c.project_status("reaper/Shared"), "conflict");
-    assert_eq!(fs::read(c.reaper("Shared/Shared.RPP")).unwrap(), b"different");
+    assert_eq!(
+        fs::read(c.reaper("Shared/Shared.RPP")).unwrap(),
+        b"different"
+    );
     assert!(c.reaper("Only A/Only A.RPP").exists());
     a.sync();
     assert!(a.reaper("Only C/Only C.RPP").exists());
@@ -262,7 +313,10 @@ fn the_first_import_never_overwrites_and_dedupes_identical_projects() {
     assert!(b.ok(&["status"]).contains("reaper/_Unsaved"));
     // The conflict copy is on the server: a fourth computer sees it in the log.
     let log = a.ok(&["log", "reaper/Shared"]);
-    assert!(log.contains("niruxwork") && log.contains("kept (conflict)"), "{log}");
+    assert!(
+        log.contains("niruxwork") && log.contains("kept (conflict)"),
+        "{log}"
+    );
 }
 
 #[test]
@@ -284,7 +338,14 @@ fn a_deleted_project_goes_to_the_trash_and_comes_back() {
     assert!(b.reaper("Stays").exists());
     // Restore the last version.
     let log = a.ok(&["log", "reaper/Gone"]);
-    let v1 = log.lines().find(|l| l.contains("saved")).unwrap().split_whitespace().next().unwrap().to_string();
+    let v1 = log
+        .lines()
+        .find(|l| l.contains("saved"))
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
     a.ok(&["restore", "reaper/Gone", &v1]);
     assert_eq!(fs::read(a.reaper("Gone/Gone.RPP")).unwrap(), b"x");
     b.sync();
@@ -323,7 +384,10 @@ fn libraries_merge_instead_of_conflicting() {
     let a = v.host("othala");
     let b = v.host("niruxwork");
     let lib = |h: &Host| h.home.join("Music/Samples");
-    write(&lib(&a), &[("Kicks/k1.wav", b"k1"), ("Snares/s1.wav", b"s1")]);
+    write(
+        &lib(&a),
+        &[("Kicks/k1.wav", b"k1"), ("Snares/s1.wav", b"s1")],
+    );
     settle();
     a.sync();
     b.sync();
@@ -337,9 +401,24 @@ fn libraries_merge_instead_of_conflicting() {
     a.sync();
     for h in [&a, &b] {
         let t = tree(&lib(h));
-        assert_eq!(t.get("Kicks/k2.wav").map(|v| v.as_slice()), Some(&b"k2"[..]), "{}", h.name);
-        assert_eq!(t.get("Pads/p1.wav").map(|v| v.as_slice()), Some(&b"p1"[..]), "{}", h.name);
-        assert_eq!(t.get("Snares/s1.wav").map(|v| v.as_slice()), Some(&b"s1 edited"[..]), "{}", h.name);
+        assert_eq!(
+            t.get("Kicks/k2.wav").map(|v| v.as_slice()),
+            Some(&b"k2"[..]),
+            "{}",
+            h.name
+        );
+        assert_eq!(
+            t.get("Pads/p1.wav").map(|v| v.as_slice()),
+            Some(&b"p1"[..]),
+            "{}",
+            h.name
+        );
+        assert_eq!(
+            t.get("Snares/s1.wav").map(|v| v.as_slice()),
+            Some(&b"s1 edited"[..]),
+            "{}",
+            h.name
+        );
         assert_eq!(h.project_status("samples"), "in-sync");
     }
 }
@@ -349,7 +428,10 @@ fn a_file_being_written_waits_for_a_quiet_moment() {
     let v = Vault::new("busy");
     let a = v.host("othala");
     let b = v.host("void3");
-    write(&a.reaper("Rec"), &[("Rec.RPP", b"r"), ("take.wav", &[0u8; 1000])]);
+    write(
+        &a.reaper("Rec"),
+        &[("Rec.RPP", b"r"), ("take.wav", &[0u8; 1000])],
+    );
     a.sync();
     assert_eq!(a.project_status("reaper/Rec"), "local-changes");
     b.sync();
@@ -365,13 +447,24 @@ fn nirudaw_projects_and_odd_names() {
     let a = v.host("othala");
     let b = v.host("void3");
     let p = a.home.join("Music/NIRUDAW/Mörk natt — 2");
-    write(&p, &[("project.json", b"{}"), ("media/VOC 1.wav", b"voc"), ("media/VOC 1.wav.peaks", b"pk"), ("versions/project-1.json", b"{}")]);
+    write(
+        &p,
+        &[
+            ("project.json", b"{}"),
+            ("media/VOC 1.wav", b"voc"),
+            ("media/VOC 1.wav.peaks", b"pk"),
+            ("versions/project-1.json", b"{}"),
+        ],
+    );
     write(&a.home.join("Music/NIRUDAW/not a project"), &[("x", b"x")]);
     settle();
     a.sync();
     b.sync();
     let t = tree(&b.home.join("Music/NIRUDAW/Mörk natt — 2"));
-    assert_eq!(t.keys().cloned().collect::<Vec<_>>(), vec!["media/VOC 1.wav", "project.json", "versions/project-1.json"]);
+    assert_eq!(
+        t.keys().cloned().collect::<Vec<_>>(),
+        vec!["media/VOC 1.wav", "project.json", "versions/project-1.json"]
+    );
 }
 
 #[test]
@@ -379,8 +472,13 @@ fn a_broken_connection_mid_push_or_mid_pull_changes_nothing_and_resumes() {
     let v = Vault::new("faults");
     let a = v.host("othala");
     let b = v.host("void3");
-    let big: Vec<u8> = (0..12_000_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
-    write(&a.reaper("Big"), &[("Big.RPP", b"v1"), ("long take.wav", &big)]);
+    let big: Vec<u8> = (0..12_000_000u32)
+        .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)
+        .collect();
+    write(
+        &a.reaper("Big"),
+        &[("Big.RPP", b"v1"), ("long take.wav", &big)],
+    );
     settle();
     // The server sees only the first 6 MB of what is sent.
     let serve = format!("{BIN} serve --store '{}'", v.store().display());
@@ -395,17 +493,26 @@ fn a_broken_connection_mid_push_or_mid_pull_changes_nothing_and_resumes() {
     assert_eq!(a.project_status("reaper/Big"), "in-sync");
     // void3 gets only 5 MB of the answer: its old copy stays.
     b.sync();
-    write(&a.reaper("Big"), &[("Big.RPP", b"v2"), ("long take.wav", &big[..11_000_000])]);
+    write(
+        &a.reaper("Big"),
+        &[("Big.RPP", b"v2"), ("long take.wav", &big[..11_000_000])],
+    );
     settle();
     a.sync();
     b.configure(&format!("NIRUVAULT_FAULT_WRITE=5000000 {serve}"), 1);
     let _ = b.run(&["sync"]);
     assert_eq!(fs::read(b.reaper("Big/Big.RPP")).unwrap(), b"v1");
-    assert_eq!(fs::read(b.reaper("Big/long take.wav")).unwrap().len(), 12_000_000);
+    assert_eq!(
+        fs::read(b.reaper("Big/long take.wav")).unwrap().len(),
+        12_000_000
+    );
     b.configure(&serve, 1);
     b.sync();
     assert_eq!(fs::read(b.reaper("Big/Big.RPP")).unwrap(), b"v2");
-    assert_eq!(fs::read(b.reaper("Big/long take.wav")).unwrap(), &big[..11_000_000]);
+    assert_eq!(
+        fs::read(b.reaper("Big/long take.wav")).unwrap(),
+        &big[..11_000_000]
+    );
 }
 
 #[test]
@@ -417,7 +524,10 @@ fn a_full_disk_mid_pull_leaves_the_old_version() {
     settle();
     a.sync();
     b.sync();
-    write(&a.reaper("Song"), &[("Song.RPP", b"v2"), ("big.wav", &vec![9u8; 3_000_000])]);
+    write(
+        &a.reaper("Song"),
+        &[("Song.RPP", b"v2"), ("big.wav", &vec![9u8; 3_000_000])],
+    );
     settle();
     a.sync();
     // Files may not grow past 1 MB for this run: the write fails like a
@@ -426,7 +536,10 @@ fn a_full_disk_mid_pull_leaves_the_old_version() {
     let o = Command::new("sh")
         .arg("-c")
         .arg(format!("trap '' XFSZ; ulimit -f 1024; exec {BIN} sync"))
-        .envs(c.get_envs().filter_map(|(k, v)| v.map(|v| (k.to_owned(), v.to_owned()))))
+        .envs(
+            c.get_envs()
+                .filter_map(|(k, v)| v.map(|v| (k.to_owned(), v.to_owned()))),
+        )
         .output()
         .unwrap();
     let _ = (&mut c, o);
@@ -435,13 +548,19 @@ fn a_full_disk_mid_pull_leaves_the_old_version() {
     b.sync();
     assert_eq!(fs::read(b.reaper("Song/Song.RPP")).unwrap(), b"v2");
     let stage = b.home.join("Music/Reaper-projects/.niruvault/stage");
-    assert!(fs::read_dir(&stage).map(|r| r.count()).unwrap_or(0) == 0, "no stage left behind");
+    assert!(
+        fs::read_dir(&stage).map(|r| r.count()).unwrap_or(0) == 0,
+        "no stage left behind"
+    );
 }
 
 #[test]
 fn two_computers_pushing_at_once_one_wins_and_the_other_keeps_its_version() {
     let v = Vault::new("race");
-    let hosts: Vec<Host> = ["othala", "void3", "niruxwork", "studio"].iter().map(|n| v.host(n)).collect();
+    let hosts: Vec<Host> = ["othala", "void3", "niruxwork", "studio"]
+        .iter()
+        .map(|n| v.host(n))
+        .collect();
     write(&hosts[0].reaper("Race"), &[("Race.RPP", b"base")]);
     settle();
     for h in &hosts {
@@ -451,11 +570,17 @@ fn two_computers_pushing_at_once_one_wins_and_the_other_keeps_its_version() {
         write(&h.reaper("Race"), &[("Race.RPP", h.name.as_bytes())]);
     }
     settle();
-    let kids: Vec<_> = hosts.iter().map(|h| h.cmd(&["sync"]).spawn().unwrap()).collect();
+    let kids: Vec<_> = hosts
+        .iter()
+        .map(|h| h.cmd(&["sync"]).spawn().unwrap())
+        .collect();
     for mut k in kids {
         k.wait().unwrap();
     }
-    let st: Vec<String> = hosts.iter().map(|h| h.project_status("reaper/Race")).collect();
+    let st: Vec<String> = hosts
+        .iter()
+        .map(|h| h.project_status("reaper/Race"))
+        .collect();
     assert_eq!(st.iter().filter(|s| *s == "in-sync").count(), 1, "{st:?}");
     assert_eq!(st.iter().filter(|s| *s == "conflict").count(), 3, "{st:?}");
     // Every computer's version is on the server.
@@ -473,7 +598,11 @@ fn a_big_sparse_file_streams_in_little_memory() {
     let p = a.reaper("Long");
     write(&p, &[("Long.RPP", b"x")]);
     let f = fs::File::create(p.join("hour.wav")).unwrap();
-    let size: u64 = std::env::var("NIRUVAULT_TEST_SPARSE_MB").ok().and_then(|s| s.parse().ok()).unwrap_or(600) << 20;
+    let size: u64 = std::env::var("NIRUVAULT_TEST_SPARSE_MB")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(600)
+        << 20;
     f.set_len(size).unwrap();
     drop(f);
     settle();

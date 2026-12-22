@@ -16,7 +16,11 @@ pub fn line(msg: &str) {
             }
         }
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
         let _ = writeln!(f, "{} {msg}", crate::util::local_time(crate::util::now()));
     }
     if std::env::var_os("NIRUVAULT_TRACE").is_some() {

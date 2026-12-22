@@ -19,7 +19,10 @@ pub fn fsync_dir(dir: &Path) -> io::Result<()> {
 /// mix, and the new content survives a power cut once this returns.
 pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
-    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
     let tmp = dir.join(format!(".{name}.tmp{}", std::process::id()));
     {
         let mut f = File::create(&tmp)?;
@@ -33,14 +36,19 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
 /// Free and total bytes of the file system that holds `path`.
 pub fn disk_space(path: &Path) -> (u64, u64) {
     use std::os::unix::ffi::OsStrExt;
-    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return (0, 0) };
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return (0, 0);
+    };
     // SAFETY: zeroed statvfs is a valid out parameter; c is NUL-terminated.
     unsafe {
         let mut s: libc::statvfs = std::mem::zeroed();
         if libc::statvfs(c.as_ptr(), &mut s) != 0 {
             return (0, 0);
         }
-        (s.f_bavail as u64 * s.f_frsize as u64, s.f_blocks as u64 * s.f_frsize as u64)
+        (
+            s.f_bavail as u64 * s.f_frsize as u64,
+            s.f_blocks as u64 * s.f_frsize as u64,
+        )
     }
 }
 
@@ -56,7 +64,9 @@ pub fn hostname() -> String {
 }
 
 pub fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
 }
 
 /// `~/.config/niruvault` (or `$NIRUVAULT_CONFIG`).
@@ -160,7 +170,9 @@ pub fn be_nice() {
 pub fn test_dir(tag: &str) -> PathBuf {
     use std::sync::atomic::{AtomicU32, Ordering};
     static N: AtomicU32 = AtomicU32::new(0);
-    let base = std::env::var_os("NIRUVAULT_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let base = std::env::var_os("NIRUVAULT_TEST_TMP")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
     let d = base.join(format!(
         "niruvault-{tag}-{}-{}",
         std::process::id(),

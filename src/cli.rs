@@ -30,6 +30,7 @@ Usage:
   niruvault du                      the vault's size on the server
   niruvault prune [--dry-run]       thin old versions and free their space
   niruvault init [--server SSH] [--store DIR] [--enable]
+  niruvault enable [--backup SSH:DIR] a backup of the folders on the server, then on
   niruvault agent [--replace]       the background program (started with the session)
   niruvault serve --store DIR       the server side (run over SSH)
 
@@ -41,7 +42,10 @@ fn flag(args: &[String], f: &str) -> bool {
 }
 
 fn opt(args: &[String], f: &str) -> Option<String> {
-    args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned()
+    args.iter()
+        .position(|a| a == f)
+        .and_then(|i| args.get(i + 1))
+        .cloned()
 }
 
 /// Positional arguments (options and their values left out).
@@ -99,7 +103,10 @@ fn direct() -> Result<Direct, String> {
 fn ask(req: Value, wait: Duration) -> Result<Value, String> {
     match ipc::request(&req, wait) {
         Ok(v) => Ok(v),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.kind() == std::io::ErrorKind::ConnectionRefused => {
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                || e.kind() == std::io::ErrorKind::ConnectionRefused =>
+        {
             let mut d = direct()?;
             Ok(local(&mut d.e, &req))
         }
@@ -135,7 +142,9 @@ fn local(e: &mut Engine, req: &Value) -> Value {
             } else {
                 match e.refresh_heads() {
                     Ok(()) => usize::from(e.sync_one(&p, mode).is_err()),
-                    Err(err) => return json!({"ok": false, "error": format!("the server is not reachable: {err}")}),
+                    Err(err) => {
+                        return json!({"ok": false, "error": format!("the server is not reachable: {err}")})
+                    }
                 }
             };
             json!({"ok": true, "attention": n, "online": e.online})
@@ -147,7 +156,9 @@ fn local(e: &mut Engine, req: &Value) -> Value {
         "diff" => {
             let b = req.get("b").and_then(Value::as_str);
             match e.diff(&s("project"), &s("a"), b) {
-                Ok(d) => json!({"ok": true, "added": d.added, "removed": d.removed, "changed": d.changed}),
+                Ok(d) => {
+                    json!({"ok": true, "added": d.added, "removed": d.removed, "changed": d.changed})
+                }
                 Err(err) => json!({"ok": false, "error": err.to_string()}),
             }
         }
@@ -170,7 +181,9 @@ fn local(e: &mut Engine, req: &Value) -> Value {
         "prune" => {
             let dry = req.get("dry").and_then(Value::as_bool).unwrap_or(false);
             match e.conn().and_then(|c| Ok((c.prune(dry)?, c.gc(dry)?))) {
-                Ok(((pv, kept), (o, b))) => json!({"ok": true, "pruned": pv, "kept": kept, "objects": o, "bytes": b}),
+                Ok(((pv, kept), (o, b))) => {
+                    json!({"ok": true, "pruned": pv, "kept": kept, "objects": o, "bytes": b})
+                }
                 Err(err) => json!({"ok": false, "error": err.to_string()}),
             }
         }
@@ -182,7 +195,8 @@ fn local(e: &mut Engine, req: &Value) -> Value {
 
 fn view() -> Result<View, String> {
     let v = ask(json!({"cmd": "status"}), Duration::from_secs(5))?;
-    serde_json::from_value(v.get("state").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())
+    serde_json::from_value(v.get("state").cloned().unwrap_or(Value::Null))
+        .map_err(|e| e.to_string())
 }
 
 /// A project id from what the owner typed: an id, a unique name, a path.
@@ -199,7 +213,12 @@ fn project_arg(arg: &str) -> Result<String, String> {
     if v.projects.iter().any(|x| x.id == arg) {
         return Ok(arg.into());
     }
-    let by_name: Vec<&str> = v.projects.iter().filter(|x| x.name.eq_ignore_ascii_case(arg)).map(|x| x.id.as_str()).collect();
+    let by_name: Vec<&str> = v
+        .projects
+        .iter()
+        .filter(|x| x.name.eq_ignore_ascii_case(arg))
+        .map(|x| x.id.as_str())
+        .collect();
     match by_name.len() {
         1 => Ok(by_name[0].into()),
         0 => {
@@ -237,33 +256,66 @@ fn print_status(v: &View) {
         v.agent,
         v.host,
         v.summary,
-        if v.server.is_empty() { String::new() } else { format!(" (server {}{})", v.server, if v.online { "" } else { ", not reachable" }) }
+        if v.server.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " (server {}{})",
+                v.server,
+                if v.online { "" } else { ", not reachable" }
+            )
+        }
     );
     if !v.enabled {
         println!("Off on this computer. Turn it on with: niruvault init --enable");
         return;
     }
     if let Some(t) = &v.transfer {
-        println!("{} {}: {} of {}", if t.dir == "up" { "Sending" } else { "Fetching" }, t.project, human_bytes(t.done), human_bytes(t.total));
+        println!(
+            "{} {}: {} of {}",
+            if t.dir == "up" { "Sending" } else { "Fetching" },
+            t.project,
+            human_bytes(t.done),
+            human_bytes(t.total)
+        );
     }
     for h in &v.held {
         println!("HELD: {h}");
     }
-    let w = v.projects.iter().map(|p| p.id.chars().count()).max().unwrap_or(10).min(48);
+    let w = v
+        .projects
+        .iter()
+        .map(|p| p.id.chars().count())
+        .max()
+        .unwrap_or(10)
+        .min(48);
     for p in &v.projects {
         let mut extra = String::new();
         if let Some(l) = &p.lock {
             if !l.mine {
-                extra.push_str(&format!("  open on {} since {}", l.host, local_time(l.since)));
+                extra.push_str(&format!(
+                    "  open on {} since {}",
+                    l.host,
+                    local_time(l.since)
+                ));
             }
         }
         if !p.detail.is_empty() {
             extra.push_str(&format!("  {}", p.detail));
         }
-        println!("  {:<w$}  {:<16} {:>9}{extra}", p.id, mark(&p.status), human_bytes(p.bytes), w = w);
+        println!(
+            "  {:<w$}  {:<16} {:>9}{extra}",
+            p.id,
+            mark(&p.status),
+            human_bytes(p.bytes),
+            w = w
+        );
     }
     if !v.skipped.is_empty() {
-        println!("Not projects (no project file), left alone: {}", v.skipped.join(", "));
+        println!(
+            "Not projects (no project file), left alone: {}",
+            v.skipped.join(", ")
+        );
     }
     if v.last_sync > 0 {
         println!("Last sync: {}", crate::util::ago(v.last_sync));
@@ -285,7 +337,9 @@ pub fn main(args: Vec<String>) -> i32 {
             0
         }
         "serve" => {
-            let Some(store) = opt(&rest, "--store") else { return die("serve needs --store DIR") };
+            let Some(store) = opt(&rest, "--store") else {
+                return die("serve needs --store DIR");
+            };
             match crate::serve::serve(&crate::config::expand(&store)) {
                 Ok(()) => 0,
                 Err(e) => die(e),
@@ -312,7 +366,8 @@ pub fn main(args: Vec<String>) -> i32 {
                 "push" => "push",
                 _ => "both",
             };
-            let mut req = json!({"cmd": "sync", "mode": mode, "background": flag(&rest, "--background")});
+            let mut req =
+                json!({"cmd": "sync", "mode": mode, "background": flag(&rest, "--background")});
             if let Some(a) = p.first() {
                 match project_arg(a) {
                     Ok(id) => req["project"] = json!(id),
@@ -332,18 +387,27 @@ pub fn main(args: Vec<String>) -> i32 {
             }
         }
         "log" => {
-            let Some(a) = p.first() else { return die("log PROJECT") };
+            let Some(a) = p.first() else {
+                return die("log PROJECT");
+            };
             let id = match project_arg(a) {
                 Ok(i) => i,
                 Err(e) => return die(e),
             };
-            match ask(json!({"cmd": "log", "project": id}), Duration::from_secs(60)) {
+            match ask(
+                json!({"cmd": "log", "project": id}),
+                Duration::from_secs(60),
+            ) {
                 Ok(v) => {
                     if json_out {
-                        println!("{}", serde_json::to_string_pretty(&v["versions"]).unwrap_or_default());
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&v["versions"]).unwrap_or_default()
+                        );
                         return 0;
                     }
-                    let entries: Vec<crate::proto::LogEntry> = serde_json::from_value(v["versions"].clone()).unwrap_or_default();
+                    let entries: Vec<crate::proto::LogEntry> =
+                        serde_json::from_value(v["versions"].clone()).unwrap_or_default();
                     println!("{id}:");
                     for e in entries.iter().rev() {
                         let v = e.v.map(|h| h.short()).unwrap_or_else(|| "-".repeat(10));
@@ -356,8 +420,22 @@ pub fn main(args: Vec<String>) -> i32 {
                             "settle" => "settled",
                             k => k,
                         };
-                        let msg = if e.msg.is_empty() { String::new() } else { format!("  {}", e.msg) };
-                        println!("  {v}  {}  {:<10} {:<16} {:>9}{msg}", local_time(e.time), e.host, what, if e.bytes > 0 { human_bytes(e.bytes) } else { String::new() });
+                        let msg = if e.msg.is_empty() {
+                            String::new()
+                        } else {
+                            format!("  {}", e.msg)
+                        };
+                        println!(
+                            "  {v}  {}  {:<10} {:<16} {:>9}{msg}",
+                            local_time(e.time),
+                            e.host,
+                            what,
+                            if e.bytes > 0 {
+                                human_bytes(e.bytes)
+                            } else {
+                                String::new()
+                            }
+                        );
                     }
                     0
                 }
@@ -381,7 +459,11 @@ pub fn main(args: Vec<String>) -> i32 {
                     for (k, sign) in [("added", "+"), ("removed", "-"), ("changed", "~")] {
                         if let Some(a) = v[k].as_array() {
                             for x in a {
-                                println!("{sign} {}  {}", x[0].as_str().unwrap_or(""), human_bytes(x[1].as_u64().unwrap_or(0)));
+                                println!(
+                                    "{sign} {}  {}",
+                                    x[0].as_str().unwrap_or(""),
+                                    human_bytes(x[1].as_u64().unwrap_or(0))
+                                );
                             }
                         }
                     }
@@ -392,7 +474,14 @@ pub fn main(args: Vec<String>) -> i32 {
         }
         "restore" | "resolve" => {
             if p.len() < 2 {
-                return die(format!("{cmd} PROJECT {}", if cmd == "restore" { "VERSION" } else { "mine|theirs|both" }));
+                return die(format!(
+                    "{cmd} PROJECT {}",
+                    if cmd == "restore" {
+                        "VERSION"
+                    } else {
+                        "mine|theirs|both"
+                    }
+                ));
             }
             let id = match project_arg(&p[0]) {
                 Ok(i) => i,
@@ -413,12 +502,19 @@ pub fn main(args: Vec<String>) -> i32 {
         }
         "conflicts" => match view() {
             Ok(v) => {
-                let c: Vec<_> = v.projects.iter().filter(|p| p.status == "conflict").collect();
+                let c: Vec<_> = v
+                    .projects
+                    .iter()
+                    .filter(|p| p.status == "conflict")
+                    .collect();
                 if c.is_empty() {
                     println!("No conflicts.");
                 }
                 for p in c {
-                    println!("{}: {}\n  niruvault resolve \"{}\" mine|theirs|both", p.id, p.detail, p.id);
+                    println!(
+                        "{}: {}\n  niruvault resolve \"{}\" mine|theirs|both",
+                        p.id, p.detail, p.id
+                    );
                 }
                 0
             }
@@ -426,40 +522,63 @@ pub fn main(args: Vec<String>) -> i32 {
         },
         "open" | "saved" | "close" => {
             // Never in a DAW's way: without an agent this is a quiet no-op.
-            let Some(path) = p.first() else { return die(format!("{cmd} PATH")) };
+            let Some(path) = p.first() else {
+                return die(format!("{cmd} PATH"));
+            };
             let abs = std::fs::canonicalize(path).unwrap_or_else(|_| Path::new(path).to_path_buf());
             let app = opt(&rest, "--app").unwrap_or_else(|| "daw".into());
-            let wait = opt(&rest, "--wait").and_then(|w| w.parse::<u64>().ok()).unwrap_or(if cmd == "open" { 120 } else { 10 });
+            let wait = opt(&rest, "--wait")
+                .and_then(|w| w.parse::<u64>().ok())
+                .unwrap_or(if cmd == "open" { 120 } else { 10 });
             let req = json!({"cmd": cmd, "path": abs.to_string_lossy(), "app": app});
             let v = match ipc::request(&req, Duration::from_secs(wait)) {
                 Ok(v) => v,
-                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => json!({"ok": true, "action": "busy", "message": "the vault is still working on it"}),
+                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                    json!({"ok": true, "action": "busy", "message": "the vault is still working on it"})
+                }
                 Err(_) => json!({"ok": true, "action": "no-agent"}),
             };
             if json_out {
                 println!("{}", serde_json::to_string(&v).unwrap_or_default());
-            } else if let Some(m) = v.get("message").and_then(Value::as_str).filter(|m| !m.is_empty()) {
+            } else if let Some(m) = v
+                .get("message")
+                .and_then(Value::as_str)
+                .filter(|m| !m.is_empty())
+            {
                 println!("{m}");
             }
             0
         }
         "pause" | "resume" => match ask(json!({"cmd": cmd}), Duration::from_secs(3600)) {
             Ok(_) => {
-                println!("{}", if cmd == "pause" { "Paused." } else { "Running." });
+                println!(
+                    "{}",
+                    if cmd == "pause" {
+                        "Paused."
+                    } else {
+                        "Running."
+                    }
+                );
                 0
             }
             Err(e) => die(e),
         },
         "confirm" => {
-            let Some(root) = p.first() else { return die("confirm ROOT") };
-            match ask(json!({"cmd": "confirm", "root": root}), Duration::from_secs(3600)) {
+            let Some(root) = p.first() else {
+                return die("confirm ROOT");
+            };
+            match ask(
+                json!({"cmd": "confirm", "root": root}),
+                Duration::from_secs(3600),
+            ) {
                 Ok(_) => 0,
                 Err(e) => die(e),
             }
         }
         "du" => match ask(json!({"cmd": "du"}), Duration::from_secs(600)) {
             Ok(v) => {
-                let d: crate::proto::DuInfo = serde_json::from_value(v["du"].clone()).unwrap_or_default();
+                let d: crate::proto::DuInfo =
+                    serde_json::from_value(v["du"].clone()).unwrap_or_default();
                 println!(
                     "{} projects, {} versions, {} in {} objects; the server has {} free of {}",
                     d.projects,
@@ -473,17 +592,35 @@ pub fn main(args: Vec<String>) -> i32 {
             }
             Err(e) => die(e),
         },
-        "prune" => match ask(json!({"cmd": "prune", "dry": flag(&rest, "--dry-run")}), Duration::from_secs(3600)) {
+        "prune" => match ask(
+            json!({"cmd": "prune", "dry": flag(&rest, "--dry-run")}),
+            Duration::from_secs(3600),
+        ) {
             Ok(v) => {
                 println!(
                     "{} old versions {} ({} kept), {} objects, {} {}",
                     v["pruned"],
-                    if flag(&rest, "--dry-run") { "would go" } else { "removed" },
+                    if flag(&rest, "--dry-run") {
+                        "would go"
+                    } else {
+                        "removed"
+                    },
                     v["kept"],
                     v["objects"],
                     human_bytes(v["bytes"].as_u64().unwrap_or(0)),
-                    if flag(&rest, "--dry-run") { "to free" } else { "freed" }
+                    if flag(&rest, "--dry-run") {
+                        "to free"
+                    } else {
+                        "freed"
+                    }
                 );
+                0
+            }
+            Err(e) => die(e),
+        },
+        "enable" => match enable(opt(&rest, "--backup").as_deref()) {
+            Ok(m) => {
+                println!("{m}");
                 0
             }
             Err(e) => die(e),
@@ -497,7 +634,11 @@ pub fn main(args: Vec<String>) -> i32 {
                     None => crate::config::DEFAULT_COMMAND.into(),
                 };
                 c.servers.retain(|s| s.name != name);
-                c.servers.push(Server { name: name.clone(), ssh, command });
+                c.servers.push(Server {
+                    name: name.clone(),
+                    ssh,
+                    command,
+                });
                 c.server = name;
             }
             if flag(&rest, "--enable") {
@@ -509,7 +650,11 @@ pub fn main(args: Vec<String>) -> i32 {
             if let Err(e) = c.check().and_then(|_| c.save()) {
                 return die(e);
             }
-            println!("{} written ({}).", crate::config::path().display(), if c.enabled { "on" } else { "off" });
+            println!(
+                "{} written ({}).",
+                crate::config::path().display(),
+                if c.enabled { "on" } else { "off" }
+            );
             0
         }
         "" => {
@@ -520,6 +665,141 @@ pub fn main(args: Vec<String>) -> i32 {
             }
         }
         "gui" | "window" => crate::gui::run(),
+        // Measuring: read a folder twice (the second time from the cache),
+        // nothing is written or sent.
+        "scan" => {
+            let Some(dir) = p.first() else { return die("scan DIR") };
+            let rules = crate::ignore::Rules::new(false);
+            let mut cache = crate::scan::Cache::default();
+            for pass in ["first", "again"] {
+                let t = std::time::Instant::now();
+                match crate::scan::scan(Path::new(dir), "scan", "here", &rules, &mut cache, 0) {
+                    Ok(s) => println!(
+                        "{pass}: {} files, {}, {} hashed, {:.1} ms",
+                        s.manifest.file_count(),
+                        human_bytes(s.manifest.bytes()),
+                        s.hashed,
+                        t.elapsed().as_secs_f64() * 1000.0
+                    ),
+                    Err(e) => return die(e),
+                }
+            }
+            0
+        }
         other => die(format!("unknown command {other:?} (niruvault --help)")),
     }
+}
+
+pub const DEFAULT_BACKUP: &str = "niru@nifelheim:/srv/archive/daw-preimport";
+
+/// Turn NIRUVAULT on for this computer, after a verified tarball of every
+/// root folder is on the server (the first import never overwrites, but a
+/// copy of how things were is still worth having).
+fn enable(backup: Option<&str>) -> Result<String, String> {
+    use std::io::{Read, Write};
+    let mut c = Config::load()?;
+    if c.enabled {
+        return Ok("NIRUVAULT is already on here.".into());
+    }
+    let dest = backup.unwrap_or(DEFAULT_BACKUP);
+    let (ssh, dir) = dest.split_once(':').ok_or("--backup wants SSH:DIR")?;
+    let home = crate::util::home();
+    let music: Vec<(std::path::PathBuf, String)> = c
+        .roots
+        .iter()
+        .map(|r| r.dir())
+        .filter(|d| d.is_dir())
+        .filter_map(|d| Some((d.parent()?.to_path_buf(), d.file_name()?.to_string_lossy().to_string())))
+        .collect();
+    if !music.is_empty() {
+        let base = music[0].0.clone();
+        if music.iter().any(|(b, _)| *b != base) {
+            return Err("the folders are not in one parent folder; back them up by hand and use init --enable".into());
+        }
+        let names: Vec<String> = music.iter().map(|(_, n)| n.clone()).collect();
+        // Every entry tar will list: the folders and all below them.
+        let mut entries = 0u64;
+        fn count(p: &std::path::Path, n: &mut u64) {
+            *n += 1;
+            if let Ok(md) = std::fs::symlink_metadata(p) {
+                if md.is_dir() {
+                    if let Ok(rd) = std::fs::read_dir(p) {
+                        for e in rd.flatten() {
+                            count(&e.path(), n);
+                        }
+                    }
+                }
+            }
+        }
+        for n in &names {
+            count(&base.join(n), &mut entries);
+        }
+        let host = c.host();
+        let stamp = crate::util::local_time(crate::util::now()).replace(['-', ' ', ':'], "");
+        let file = format!("{dir}/{host}-{}.tar", &stamp[..12.min(stamp.len())]);
+        println!("Backing up {} ({} entries) to {ssh}:{file} ...", names.join(", "), entries);
+        let mut tar = std::process::Command::new("tar")
+            .arg("-C")
+            .arg(&base)
+            .arg("-cf")
+            .arg("-")
+            .args(&names)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("tar: {e}"))?;
+        let remote = format!("set -e; mkdir -p '{dir}'; cat > '{file}.part'; stat -c %s '{file}.part'");
+        let mut up = std::process::Command::new("ssh")
+            .args(crate::client::ssh_args(ssh))
+            .arg(remote)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("ssh: {e}"))?;
+        let mut sent = 0u64;
+        {
+            let mut from = tar.stdout.take().ok_or("tar")?;
+            let mut to = up.stdin.take().ok_or("ssh")?;
+            let mut buf = vec![0u8; 1 << 20];
+            loop {
+                let n = from.read(&mut buf).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                to.write_all(&buf[..n]).map_err(|e| format!("sending the backup: {e}"))?;
+                sent += n as u64;
+            }
+        }
+        let tar_ok = tar.wait().map(|s| s.success()).unwrap_or(false);
+        let out = up.wait_with_output().map_err(|e| e.to_string())?;
+        let got: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(0);
+        if !tar_ok || !out.status.success() || got != sent {
+            return Err(format!("the backup did not arrive whole ({got} of {sent} bytes); NIRUVAULT stays off"));
+        }
+        let check = std::process::Command::new("ssh")
+            .args(crate::client::ssh_args(ssh))
+            .arg(format!("tar -tf '{file}.part' | wc -l"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| e.to_string())?;
+        let listed: u64 = String::from_utf8_lossy(&check.stdout).trim().parse().unwrap_or(0);
+        if listed != entries {
+            return Err(format!("the backup lists {listed} entries, the folders have {entries}; NIRUVAULT stays off"));
+        }
+        let fin = std::process::Command::new("ssh")
+            .args(crate::client::ssh_args(ssh))
+            .arg(format!("mv '{file}.part' '{file}'"))
+            .stdin(std::process::Stdio::null())
+            .status()
+            .map_err(|e| e.to_string())?;
+        if !fin.success() {
+            return Err("could not finish the backup file; NIRUVAULT stays off".into());
+        }
+        println!("Backup verified: {} in {listed} entries.", human_bytes(sent));
+    }
+    let _ = home;
+    c.enabled = true;
+    c.check()?;
+    c.save()?;
+    Ok("NIRUVAULT is on: the agent imports this computer's projects now (nothing is overwritten).".into())
 }

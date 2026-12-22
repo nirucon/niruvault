@@ -1,0 +1,50 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+          components: rustfmt, clippy
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools xvfb xdotool imagemagick fonts-dejavu-core
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl
+      - name: Verify the release identity and the static program
+        run: |
+          R=target/x86_64-unknown-linux-musl/release
+          test "$($R/niruvault --version)" = "niruvault ${GITHUB_REF_NAME#v}"
+          if ldd $R/niruvault 2>&1 | grep -q '=>'; then echo "::error::niruvault is dynamically linked"; exit 1; fi
+          if [ -x tests/xvfb.sh ]; then tests/xvfb.sh $R; fi
+      - name: Collect assets
+        run: |
+          R=target/x86_64-unknown-linux-musl/release
+          mkdir -p dist
+          cp $R/niruvault assets/niruvault.desktop assets/niruvault.svg nirux-app dist/
+          while read -r kind src _; do
+            case $kind in ''|'#'*|post|pkg|needs|gendesktop) continue ;; esac
+            test -f "dist/$src" || { echo "::error::nirux-app names $src, which is not an asset"; exit 1; }
+          done < nirux-app
+          cd dist && sha256sum niruvault niruvault.desktop niruvault.svg nirux-app > SHA256SUMS && cat SHA256SUMS
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          make_latest: true
+          files: |
+            dist/niruvault
+            dist/niruvault.desktop
+            dist/niruvault.svg
+            dist/nirux-app
+            dist/SHA256SUMS
+          generate_release_notes: true

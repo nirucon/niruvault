@@ -52,7 +52,14 @@ pub struct Entry {
 }
 
 impl Entry {
-    pub fn file(path: &str, size: u64, mtime: i64, exec: bool, hash: Hash, chunks: Vec<Hash>) -> Self {
+    pub fn file(
+        path: &str,
+        size: u64,
+        mtime: i64,
+        exec: bool,
+        hash: Hash,
+        chunks: Vec<Hash>,
+    ) -> Self {
         Entry {
             path: path.into(),
             kind: Kind::File,
@@ -154,7 +161,10 @@ impl Manifest {
         let mut m: Manifest = serde_json::from_slice(b).map_err(|e| format!("manifest: {e}"))?;
         m.files.sort_by(|a, b| a.path.cmp(&b.path));
         if m.format > FORMAT {
-            return Err(format!("manifest format {} is newer than this NIRUVAULT", m.format));
+            return Err(format!(
+                "manifest format {} is newer than this NIRUVAULT",
+                m.format
+            ));
         }
         for f in &m.files {
             if !safe_rel(&f.path) {
@@ -171,7 +181,11 @@ impl Manifest {
     /// The same files with the same content (times, host and parent aside).
     pub fn same_content(&self, o: &Manifest) -> bool {
         self.files.len() == o.files.len()
-            && self.files.iter().zip(&o.files).all(|(a, b)| a.same_content(b))
+            && self
+                .files
+                .iter()
+                .zip(&o.files)
+                .all(|(a, b)| a.same_content(b))
     }
 
     pub fn bytes(&self) -> u64 {
@@ -203,7 +217,8 @@ pub fn safe_rel(p: &str) -> bool {
     !p.is_empty()
         && !p.starts_with('/')
         && !p.contains('\0')
-        && p.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+        && p.split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,7 +284,10 @@ pub fn merge(base: &Manifest, mine: &Manifest, theirs: &Manifest) -> Vec<Entry> 
     // that now hold something.
     let paths: Vec<String> = out.keys().cloned().collect();
     out.retain(|p, e| {
-        e.kind != Kind::Dir || !paths.iter().any(|q| q.len() > p.len() && q.starts_with(p.as_str()) && q.as_bytes()[p.len()] == b'/')
+        e.kind != Kind::Dir
+            || !paths.iter().any(|q| {
+                q.len() > p.len() && q.starts_with(p.as_str()) && q.as_bytes()[p.len()] == b'/'
+            })
     });
     out.into_values().collect()
 }
@@ -308,15 +326,30 @@ mod tests {
 
     #[test]
     fn diff_and_library_merge() {
-        let base = Manifest::new("lib/S", "a", 0, vec![f("k.wav", "1"), f("s.wav", "2"), f("x.wav", "3")]);
+        let base = Manifest::new(
+            "lib/S",
+            "a",
+            0,
+            vec![f("k.wav", "1"), f("s.wav", "2"), f("x.wav", "3")],
+        );
         // Mine: add m.wav, change k.wav, remove s.wav.
-        let mine = Manifest::new("lib/S", "a", 0, vec![f("k.wav", "1b"), f("m.wav", "4"), f("x.wav", "3")]);
+        let mine = Manifest::new(
+            "lib/S",
+            "a",
+            0,
+            vec![f("k.wav", "1b"), f("m.wav", "4"), f("x.wav", "3")],
+        );
         // Theirs: add t.wav, change x.wav, change s.wav.
         let theirs = Manifest::new(
             "lib/S",
             "b",
             0,
-            vec![f("k.wav", "1"), f("s.wav", "2c"), f("t.wav", "5"), f("x.wav", "3d")],
+            vec![
+                f("k.wav", "1"),
+                f("s.wav", "2c"),
+                f("t.wav", "5"),
+                f("x.wav", "3d"),
+            ],
         );
         let d = diff(&base, &mine);
         assert_eq!(d.added.len(), 1);

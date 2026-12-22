@@ -52,7 +52,12 @@ impl Wake {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: fresh descriptors we own.
-        Ok(unsafe { Wake { r: OwnedFd::from_raw_fd(fds[0]), w: Arc::new(OwnedFd::from_raw_fd(fds[1])) } })
+        Ok(unsafe {
+            Wake {
+                r: OwnedFd::from_raw_fd(fds[0]),
+                w: Arc::new(OwnedFd::from_raw_fd(fds[1])),
+            }
+        })
     }
     fn drain(&self) {
         let mut b = [0u8; 256];
@@ -94,7 +99,9 @@ const MASK: u32 = libc::IN_CLOSE_WRITE
     | libc::IN_MOVE_SELF;
 
 fn add_watch(fd: RawFd, path: &Path, mask: u32) -> i32 {
-    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else { return -1 };
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
+        return -1;
+    };
     // SAFETY: valid fd and C string.
     unsafe { libc::inotify_add_watch(fd, c.as_ptr(), mask) }
 }
@@ -108,16 +115,34 @@ impl Watches {
         }
         // SAFETY: fresh descriptor.
         let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        let mut w = Watches { fd, wds: HashMap::new(), roots: Vec::new(), parents: HashMap::new(), config_wd: -1 };
+        let mut w = Watches {
+            fd,
+            wds: HashMap::new(),
+            roots: Vec::new(),
+            parents: HashMap::new(),
+            config_wd: -1,
+        };
         let cdir = crate::util::config_dir();
         let _ = fs::create_dir_all(&cdir);
-        w.config_wd = add_watch(w.fd.as_raw_fd(), &cdir, libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE);
+        w.config_wd = add_watch(
+            w.fd.as_raw_fd(),
+            &cdir,
+            libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE,
+        );
         if cfg.enabled {
             for (i, r) in cfg.roots.iter().enumerate() {
                 let dir = r.dir();
                 w.roots.push((r.name.clone(), dir.clone(), r.kind));
                 if let Some(parent) = dir.parent() {
-                    let pw = add_watch(w.fd.as_raw_fd(), parent, libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_ONLYDIR);
+                    let pw = add_watch(
+                        w.fd.as_raw_fd(),
+                        parent,
+                        libc::IN_CREATE
+                            | libc::IN_MOVED_TO
+                            | libc::IN_DELETE
+                            | libc::IN_MOVED_FROM
+                            | libc::IN_ONLYDIR,
+                    );
                     if pw >= 0 {
                         w.parents.insert(pw, i);
                     }
@@ -130,7 +155,10 @@ impl Watches {
 
     fn add_tree(&mut self, root: usize, dir: &Path) {
         let base = &self.roots[root].1;
-        let rel = dir.strip_prefix(base).map(|p| p.to_path_buf()).unwrap_or_default();
+        let rel = dir
+            .strip_prefix(base)
+            .map(|p| p.to_path_buf())
+            .unwrap_or_default();
         let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if !rel.as_os_str().is_empty() && (name.starts_with(".niruvault") || name == "_Peaks") {
             return;
@@ -165,8 +193,12 @@ impl Watches {
             while off + 16 <= n as usize {
                 let wd = i32::from_ne_bytes(buf[off..off + 4].try_into().unwrap_or([0; 4]));
                 let mask = u32::from_ne_bytes(buf[off + 4..off + 8].try_into().unwrap_or([0; 4]));
-                let len = u32::from_ne_bytes(buf[off + 12..off + 16].try_into().unwrap_or([0; 4])) as usize;
-                let name = String::from_utf8_lossy(&buf[off + 16..(off + 16 + len).min(n as usize)]).trim_end_matches('\0').to_string();
+                let len = u32::from_ne_bytes(buf[off + 12..off + 16].try_into().unwrap_or([0; 4]))
+                    as usize;
+                let name =
+                    String::from_utf8_lossy(&buf[off + 16..(off + 16 + len).min(n as usize)])
+                        .trim_end_matches('\0')
+                        .to_string();
                 off += 16 + len;
                 if mask & libc::IN_Q_OVERFLOW != 0 {
                     overflow = true;
@@ -193,13 +225,19 @@ impl Watches {
                     self.wds.remove(&wd);
                     continue;
                 }
-                let Some((ri, rel)) = self.wds.get(&wd).cloned() else { continue };
+                let Some((ri, rel)) = self.wds.get(&wd).cloned() else {
+                    continue;
+                };
                 let (rname, rdir, kind) = self.roots[ri].clone();
                 let is_dir = mask & libc::IN_ISDIR != 0;
                 if name.starts_with(".niruvault") {
                     continue;
                 }
-                let relname = if rel.as_os_str().is_empty() { name.clone() } else { format!("{}/{name}", rel.to_string_lossy()) };
+                let relname = if rel.as_os_str().is_empty() {
+                    name.clone()
+                } else {
+                    format!("{}/{name}", rel.to_string_lossy())
+                };
                 if !name.is_empty() && rules.ignored(&name, is_dir) {
                     continue;
                 }
@@ -229,7 +267,12 @@ fn single_instance(replace: bool) -> io::Result<File> {
     let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
     let path = dir.join("agent.pid");
     for attempt in 0..60 {
-        let mut f = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path)?;
+        let mut f = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)?;
         // SAFETY: valid fd.
         if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
             f.set_len(0)?;
@@ -237,7 +280,9 @@ fn single_instance(replace: bool) -> io::Result<File> {
             return Ok(f);
         }
         if !replace {
-            return Err(io::Error::other("an agent runs already (use --replace to restart it)"));
+            return Err(io::Error::other(
+                "an agent runs already (use --replace to restart it)",
+            ));
         }
         if attempt == 0 {
             let mut s = String::new();
@@ -269,7 +314,11 @@ pub fn run(replace: bool) -> io::Result<()> {
     let cfg = Config::load().map_err(io::Error::other)?;
     fs::create_dir_all(state_dir())?;
     // The state lock keeps a direct command line from working beside us.
-    let state_lock = OpenOptions::new().create(true).truncate(false).write(true).open(state_dir().join("lock"))?;
+    let state_lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(state_dir().join("lock"))?;
     // SAFETY: valid fd.
     unsafe { libc::flock(state_lock.as_raw_fd(), libc::LOCK_EX) };
 
@@ -291,13 +340,19 @@ pub fn run(replace: bool) -> io::Result<()> {
     let (out_tx, out_rx) = channel::<Out>();
     let rules = crate::ignore::Rules::new(cfg.sync_rpp_bak);
     let mut watches = Watches::new(&cfg)?;
-    crate::log::line(&format!("agent {} started ({})", env!("CARGO_PKG_VERSION"), if cfg.enabled { "on" } else { "off" }));
+    crate::log::line(&format!(
+        "agent {} started ({})",
+        env!("CARGO_PKG_VERSION"),
+        if cfg.enabled { "on" } else { "off" }
+    ));
 
     // Worker.
     let wk_w = wake.w.clone();
     let wk_out = out_tx.clone();
     let wk_cfg = cfg.clone();
-    let worker = std::thread::Builder::new().name("niruvault-worker".into()).spawn(move || worker(wk_cfg, job_rx, wk_out, wk_w))?;
+    let worker = std::thread::Builder::new()
+        .name("niruvault-worker".into())
+        .spawn(move || worker(wk_cfg, job_rx, wk_out, wk_w))?;
 
     // Watch feed.
     let (poke_tx, poke_rx) = channel::<()>();
@@ -306,7 +361,9 @@ pub fn run(replace: bool) -> io::Result<()> {
             let tx = job_tx.clone();
             let w = wake.w.clone();
             let host = cfg.host();
-            std::thread::Builder::new().name("niruvault-watch".into()).spawn(move || watch_feed(server, host, tx, poke_rx, w))?;
+            std::thread::Builder::new()
+                .name("niruvault-watch".into())
+                .spawn(move || watch_feed(server, host, tx, poke_rx, w))?;
         }
     }
     let _ = job_tx.send(Job::SyncAll(Mode::Both));
@@ -315,15 +372,43 @@ pub fn run(replace: bool) -> io::Result<()> {
     let mut deadlines: HashMap<String, Instant> = HashMap::new();
     let mut clients: HashMap<u64, Client> = HashMap::new();
     let mut next_id = 1u64;
-    let mut view: View = View { summary: if cfg.enabled { "ok".into() } else { "off".into() }, enabled: cfg.enabled, ..View::default() };
+    let mut view: View = View {
+        summary: if cfg.enabled {
+            "ok".into()
+        } else {
+            "off".into()
+        },
+        enabled: cfg.enabled,
+        ..View::default()
+    };
     let mut quit = false;
     let mut restart_after = false;
     while !quit {
-        let timeout = deadlines.values().min().map(|d| d.saturating_duration_since(Instant::now()).as_millis().min(i32::MAX as u128) as i32).unwrap_or(-1);
+        let timeout = deadlines
+            .values()
+            .min()
+            .map(|d| {
+                d.saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .min(i32::MAX as u128) as i32
+            })
+            .unwrap_or(-1);
         let mut fds = vec![
-            libc::pollfd { fd: wake.r.as_raw_fd(), events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: watches.fd.as_raw_fd(), events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd {
+                fd: wake.r.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: watches.fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: listener.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
         ];
         let ids: Vec<u64> = clients.keys().copied().collect();
         for id in &ids {
@@ -332,7 +417,11 @@ pub fn run(replace: bool) -> io::Result<()> {
             if !c.out.is_empty() {
                 ev |= libc::POLLOUT;
             }
-            fds.push(libc::pollfd { fd: c.s.as_raw_fd(), events: ev, revents: 0 });
+            fds.push(libc::pollfd {
+                fd: c.s.as_raw_fd(),
+                events: ev,
+                revents: 0,
+            });
         }
         // SAFETY: valid array.
         let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
@@ -345,7 +434,11 @@ pub fn run(replace: bool) -> io::Result<()> {
         }
         // Timers.
         let now_i = Instant::now();
-        let due: BTreeSet<String> = deadlines.iter().filter(|(_, d)| **d <= now_i).map(|(k, _)| k.clone()).collect();
+        let due: BTreeSet<String> = deadlines
+            .iter()
+            .filter(|(_, d)| **d <= now_i)
+            .map(|(k, _)| k.clone())
+            .collect();
         if !due.is_empty() {
             for k in &due {
                 deadlines.remove(k);
@@ -382,7 +475,10 @@ pub fn run(replace: bool) -> io::Result<()> {
                     Out::Delay(ids, secs) => {
                         let at = Instant::now() + Duration::from_secs(secs.max(1));
                         for id in ids {
-                            deadlines.entry(id).and_modify(|d| *d = (*d).max(at)).or_insert(at);
+                            deadlines
+                                .entry(id)
+                                .and_modify(|d| *d = (*d).max(at))
+                                .or_insert(at);
                         }
                     }
                 }
@@ -413,7 +509,16 @@ pub fn run(replace: bool) -> io::Result<()> {
         if fds[2].revents != 0 {
             while let Ok((s, _)) = listener.accept() {
                 let _ = s.set_nonblocking(true);
-                clients.insert(next_id, Client { s, inbuf: Vec::new(), out: Vec::new(), subscribed: false, closing: false });
+                clients.insert(
+                    next_id,
+                    Client {
+                        s,
+                        inbuf: Vec::new(),
+                        out: Vec::new(),
+                        subscribed: false,
+                        closing: false,
+                    },
+                );
                 next_id += 1;
             }
         }
@@ -447,18 +552,26 @@ pub fn run(replace: bool) -> io::Result<()> {
                 }
             }
             // Requests.
-            loop {
-                let Some(c) = clients.get_mut(id) else { break };
-                let Some(pos) = c.inbuf.iter().position(|b| *b == b'\n') else { break };
+            while let Some(c) = clients.get_mut(id) {
+                let Some(pos) = c.inbuf.iter().position(|b| *b == b'\n') else {
+                    break;
+                };
                 let line: Vec<u8> = c.inbuf.drain(..=pos).collect();
                 let req: Value = match serde_json::from_slice(&line) {
                     Ok(v) => v,
                     Err(e) => {
-                        queue(c, &json!({"ok": false, "error": format!("bad request: {e}")}));
+                        queue(
+                            c,
+                            &json!({"ok": false, "error": format!("bad request: {e}")}),
+                        );
                         continue;
                     }
                 };
-                let cmd = req.get("cmd").and_then(Value::as_str).unwrap_or("").to_string();
+                let cmd = req
+                    .get("cmd")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
                 match cmd.as_str() {
                     "ping" => queue(c, &json!({"ok": true, "agent": env!("CARGO_PKG_VERSION")})),
                     "status" => queue(c, &json!({"ok": true, "state": view})),
@@ -475,7 +588,8 @@ pub fn run(replace: bool) -> io::Result<()> {
                         let mode = mode_of(&req);
                         match req.get("project").and_then(Value::as_str) {
                             Some(p) => {
-                                let _ = job_tx.send(Job::Sync([p.to_string()].into_iter().collect(), mode));
+                                let _ = job_tx
+                                    .send(Job::Sync([p.to_string()].into_iter().collect(), mode));
                             }
                             None => {
                                 let _ = job_tx.send(Job::SyncAll(mode));
@@ -568,7 +682,13 @@ fn publish(view: &View, clients: &mut HashMap<u64, Client>) {
     }
 }
 
-fn watch_feed(server: crate::config::Server, host: String, tx: Sender<Job>, pokes: Receiver<()>, w: Arc<OwnedFd>) {
+fn watch_feed(
+    server: crate::config::Server,
+    host: String,
+    tx: Sender<Job>,
+    pokes: Receiver<()>,
+    w: Arc<OwnedFd>,
+) {
     let mut backoff = 30u64;
     loop {
         match Conn::connect(&server, &host) {
@@ -683,13 +803,23 @@ fn worker(cfg: Config, rx: Receiver<Job>, out: Sender<Out>, w: Arc<OwnedFd>) {
                     } else {
                         some.extend(changed_projects(&e, &before));
                         // Anything waiting for the server goes now.
-                        some.extend(e.state.projects.iter().filter(|(_, p)| p.pending).map(|(k, _)| k.clone()));
+                        some.extend(
+                            e.state
+                                .projects
+                                .iter()
+                                .filter(|(_, p)| p.pending)
+                                .map(|(k, _)| k.clone()),
+                        );
                     }
                 }
                 Job::RemoteOne(h) => {
                     let id = h.project.clone();
                     let base = e.state.projects.get(&id).and_then(|p| p.base);
-                    let moved = e.heads.get(&id).map(|o| o.head != h.head || o.trashed != h.trashed).unwrap_or(true);
+                    let moved = e
+                        .heads
+                        .get(&id)
+                        .map(|o| o.head != h.head || o.trashed != h.trashed)
+                        .unwrap_or(true);
                     e.set_head(h.clone());
                     if moved && (h.head != base || h.trashed) {
                         some.insert(id);
@@ -740,7 +870,12 @@ fn worker(cfg: Config, rx: Receiver<Job>, out: Sender<Out>, w: Arc<OwnedFd>) {
 fn changed_projects(e: &Engine, before: &HashMap<String, Head>) -> Vec<String> {
     e.heads
         .iter()
-        .filter(|(k, h)| before.get(*k).map(|b| b.head != h.head || b.trashed != h.trashed).unwrap_or(true))
+        .filter(|(k, h)| {
+            before
+                .get(*k)
+                .map(|b| b.head != h.head || b.trashed != h.trashed)
+                .unwrap_or(true)
+        })
         .filter(|(k, h)| e.state.projects.get(*k).and_then(|p| p.base) != h.head || h.trashed)
         .map(|(k, _)| k.clone())
         .collect()
@@ -837,7 +972,13 @@ fn handle(e: &mut Engine, req: &Value, send: &dyn Fn(Out)) -> Value {
             let root = s(req, "root");
             e.state.held_roots.remove(&root);
             // Trash what vanished, once, without the guard.
-            let ids: Vec<String> = e.state.projects.keys().filter(|k| k.starts_with(&format!("{root}/"))).cloned().collect();
+            let ids: Vec<String> = e
+                .state
+                .projects
+                .keys()
+                .filter(|k| k.starts_with(&format!("{root}/")))
+                .cloned()
+                .collect();
             for id in ids {
                 let _ = e.sync_one(&id, Mode::Both);
             }
@@ -857,7 +998,9 @@ fn handle(e: &mut Engine, req: &Value, send: &dyn Fn(Out)) -> Value {
                 let g = c.gc(dry)?;
                 Ok((p, g))
             }) {
-                Ok(((pv, kept), (objs, bytes))) => ok(json!({"pruned": pv, "kept": kept, "objects": objs, "bytes": bytes})),
+                Ok(((pv, kept), (objs, bytes))) => {
+                    ok(json!({"pruned": pv, "kept": kept, "objects": objs, "bytes": bytes}))
+                }
                 Err(x) => {
                     e.drop_conn();
                     fail(x)

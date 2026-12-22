@@ -77,7 +77,10 @@ impl State {
 
     pub fn save(&self) -> io::Result<()> {
         fs::create_dir_all(state_dir())?;
-        write_atomic(&state_dir().join("state.json"), &serde_json::to_vec_pretty(self).map_err(io::Error::other)?)
+        write_atomic(
+            &state_dir().join("state.json"),
+            &serde_json::to_vec_pretty(self).map_err(io::Error::other)?,
+        )
     }
 }
 
@@ -169,7 +172,8 @@ impl Engine {
     pub fn say(&mut self, msg: impl Into<String>) {
         let m = msg.into();
         crate::log::line(&m);
-        self.messages.push(format!("{} {m}", crate::util::local_time(now())));
+        self.messages
+            .push(format!("{} {m}", crate::util::local_time(now())));
         if self.messages.len() > 30 {
             self.messages.remove(0);
         }
@@ -179,11 +183,16 @@ impl Engine {
 
     pub fn conn(&mut self) -> io::Result<&mut Conn> {
         if self.conn.is_none() {
-            let server = self.cfg.server().cloned().ok_or_else(|| io::Error::other("no server in the config"))?;
+            let server = self
+                .cfg
+                .server()
+                .cloned()
+                .ok_or_else(|| io::Error::other("no server in the config"))?;
             match Conn::connect(&server, &self.host) {
                 Ok(c) => {
                     self.online = true;
-                    self.server_note = format!("{} (NIRUVAULT {})", c.server_host, c.server_version);
+                    self.server_note =
+                        format!("{} (NIRUVAULT {})", c.server_host, c.server_version);
                     self.conn = Some(c);
                 }
                 Err(e) => {
@@ -204,7 +213,11 @@ impl Engine {
     fn net<T>(&mut self, r: io::Result<T>) -> io::Result<T> {
         if let Err(e) = &r {
             if is_network(e) {
-                let why = self.conn.as_ref().map(|c| c.why(e)).unwrap_or_else(|| e.to_string());
+                let why = self
+                    .conn
+                    .as_ref()
+                    .map(|c| c.why(e))
+                    .unwrap_or_else(|| e.to_string());
                 self.conn = None;
                 self.online = false;
                 self.server_note = why;
@@ -242,17 +255,31 @@ impl Engine {
             if !name.is_empty() {
                 return None;
             }
-            return Some(Place { id: id.into(), path: root.dir(), name: rname.into(), root });
+            return Some(Place {
+                id: id.into(),
+                path: root.dir(),
+                name: rname.into(),
+                root,
+            });
         }
         if name.is_empty() || name.contains('/') || name.starts_with('.') {
             return None;
         }
-        Some(Place { id: id.into(), path: root.dir().join(name), name: name.into(), root })
+        Some(Place {
+            id: id.into(),
+            path: root.dir().join(name),
+            name: name.into(),
+            root,
+        })
     }
 
     /// The project a path belongs to (a file or folder inside it).
     pub fn project_of(&self, path: &Path) -> Option<Place> {
-        let path = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().ok()?.join(path) };
+        let path = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir().ok()?.join(path)
+        };
         let path = path.canonicalize().unwrap_or(path);
         for r in &self.cfg.roots {
             let dir = r.dir();
@@ -271,11 +298,16 @@ impl Engine {
     fn is_project_dir(kind: RootKind, dir: &Path) -> bool {
         match kind {
             RootKind::Folders | RootKind::Library => true,
-            RootKind::Nirudaw => dir.join("project.json").is_file() || dir.join("autosave.json").is_file(),
+            RootKind::Nirudaw => {
+                dir.join("project.json").is_file() || dir.join("autosave.json").is_file()
+            }
             RootKind::Reaper => fs::read_dir(dir)
                 .map(|rd| {
                     rd.flatten().any(|e| {
-                        e.file_name().to_str().map(|n| n.to_ascii_lowercase().ends_with(".rpp")).unwrap_or(false)
+                        e.file_name()
+                            .to_str()
+                            .map(|n| n.to_ascii_lowercase().ends_with(".rpp"))
+                            .unwrap_or(false)
                             && e.file_type().map(|t| t.is_file()).unwrap_or(false)
                     })
                 })
@@ -300,7 +332,9 @@ impl Engine {
             }
             let Ok(rd) = fs::read_dir(&dir) else { continue };
             for e in rd.flatten() {
-                let Some(name) = e.file_name().to_str().map(|s| s.to_string()) else { continue };
+                let Some(name) = e.file_name().to_str().map(|s| s.to_string()) else {
+                    continue;
+                };
                 if name.starts_with('.') || !e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                     continue;
                 }
@@ -352,12 +386,22 @@ impl Engine {
 
     pub fn scan(&mut self, place: &Place, quiet_ns: i64) -> io::Result<Scan> {
         let cp = Self::cache_path(&place.id);
-        let mut cache: Cache = fs::read(&cp).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut cache: Cache = fs::read(&cp)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
         let mut rules = self.rules.clone();
         if place.root.kind != RootKind::Library {
             rules.add_file(&place.root.dir());
         }
-        let s = scan::scan(&place.path, &place.id, &self.host, &rules, &mut cache, quiet_ns)?;
+        let s = scan::scan(
+            &place.path,
+            &place.id,
+            &self.host,
+            &rules,
+            &mut cache,
+            quiet_ns,
+        )?;
         if s.hashed > 0 || !cp.exists() {
             fs::create_dir_all(cp.parent().unwrap_or(Path::new(".")))?;
             write_atomic(&cp, &serde_json::to_vec(&cache).map_err(io::Error::other)?)?;
@@ -449,7 +493,10 @@ impl Engine {
                     break;
                 }
             }
-            if matches!(self.state.projects.get(&id).map(|p| p.status.as_str()), Some("conflict" | "error")) {
+            if matches!(
+                self.state.projects.get(&id).map(|p| p.status.as_str()),
+                Some("conflict" | "error")
+            ) {
                 attention += 1;
             }
         }
@@ -475,17 +522,29 @@ impl Engine {
                 .state
                 .projects
                 .iter()
-                .filter(|(id, p)| p.base.is_some() && (id.as_str() == r.name || id.starts_with(&format!("{}/", r.name))))
+                .filter(|(id, p)| {
+                    p.base.is_some()
+                        && (id.as_str() == r.name || id.starts_with(&format!("{}/", r.name)))
+                })
                 .map(|(id, _)| id)
                 .collect();
             if based.is_empty() {
                 continue;
             }
             if !r.dir().is_dir() {
-                held.insert(r.name.clone(), format!("{} is missing: nothing is deleted or fetched there until it is back", r.path));
+                held.insert(
+                    r.name.clone(),
+                    format!(
+                        "{} is missing: nothing is deleted or fetched there until it is back",
+                        r.path
+                    ),
+                );
                 continue;
             }
-            let gone = based.iter().filter(|id| !local.contains(id.as_str())).count();
+            let gone = based
+                .iter()
+                .filter(|id| !local.contains(id.as_str()))
+                .count();
             if gone >= 2 && gone * 4 > based.len() {
                 held.insert(
                     r.name.clone(),
@@ -508,7 +567,9 @@ impl Engine {
     }
 
     pub fn sync_one(&mut self, id: &str, mode: Mode) -> io::Result<()> {
-        let Some(place) = self.place(id) else { return Ok(()) };
+        let Some(place) = self.place(id) else {
+            return Ok(());
+        };
         let r = self.sync_place(&place, mode);
         match &r {
             Ok(()) => {
@@ -516,7 +577,11 @@ impl Engine {
                 p.last_sync = now();
             }
             Err(e) => {
-                let msg = if is_network(e) { format!("waiting for the server: {}", self.server_note) } else { e.to_string() };
+                let msg = if is_network(e) {
+                    format!("waiting for the server: {}", self.server_note)
+                } else {
+                    e.to_string()
+                };
                 let net = is_network(e);
                 let p = self.ps(id);
                 p.pending = true;
@@ -540,14 +605,21 @@ impl Engine {
         let library = place.root.kind == RootKind::Library;
         let exists = place.path.is_dir();
         let head = self.heads.get(&id).cloned();
-        let server = Server { head: head.as_ref().and_then(|h| h.head), trashed: head.as_ref().map(|h| h.trashed).unwrap_or(false) };
+        let server = Server {
+            head: head.as_ref().and_then(|h| h.head),
+            trashed: head.as_ref().map(|h| h.trashed).unwrap_or(false),
+        };
         let base = self.state.projects.get(&id).and_then(|p| p.base);
         if base.is_none() && !exists && server.head.is_none() {
             self.state.projects.remove(&id);
             return Ok(());
         }
         // Scan.
-        let scan = if exists { Some(self.scan(place, self.quiet_ns)?) } else { None };
+        let scan = if exists {
+            Some(self.scan(place, self.quiet_ns)?)
+        } else {
+            None
+        };
         if let Some(s) = &scan {
             let p = self.ps(&id);
             p.files = s.manifest.file_count() as u64;
@@ -561,7 +633,13 @@ impl Engine {
             }
         }
         // An open conflict is only kept up to date until the owner chooses.
-        if self.state.projects.get(&id).and_then(|p| p.conflict.clone()).is_some() {
+        if self
+            .state
+            .projects
+            .get(&id)
+            .and_then(|p| p.conflict.clone())
+            .is_some()
+        {
             return self.refresh_conflict(place, scan.as_ref(), server);
         }
         let local = match (&scan, base) {
@@ -592,7 +670,11 @@ impl Engine {
                 }
                 if busy {
                     self.ps(&id).pending = true;
-                    self.set_status(&id, "local-changes", "being written: waits for a quiet moment");
+                    self.set_status(
+                        &id,
+                        "local-changes",
+                        "being written: waits for a quiet moment",
+                    );
                     return Ok(());
                 }
                 let s = scan.expect("exists");
@@ -611,7 +693,11 @@ impl Engine {
             }
             Action::Conflict => {
                 if busy {
-                    self.set_status(&id, "local-changes", "being written: waits for a quiet moment");
+                    self.set_status(
+                        &id,
+                        "local-changes",
+                        "being written: waits for a quiet moment",
+                    );
                     return Ok(());
                 }
                 let s = scan.expect("exists");
@@ -619,7 +705,11 @@ impl Engine {
             }
             Action::Merge => {
                 if busy || mode != Mode::Both {
-                    self.set_status(&id, "local-changes", "waits to merge with the newer library");
+                    self.set_status(
+                        &id,
+                        "local-changes",
+                        "waits to merge with the newer library",
+                    );
                     return Ok(());
                 }
                 let s = scan.expect("exists");
@@ -709,7 +799,9 @@ impl Engine {
         self.upload(place, &m)?;
         let host = self.host.clone();
         let bytes = m.to_bytes();
-        let r = self.conn().and_then(|c| c.commit(&id, expected, kind, &host, "", settles, &bytes));
+        let r = self
+            .conn()
+            .and_then(|c| c.commit(&id, expected, kind, &host, "", settles, &bytes));
         match self.net(r)? {
             Ok(v) => {
                 fs::create_dir_all(manifests_dir())?;
@@ -719,7 +811,11 @@ impl Engine {
                 p.pending = false;
                 p.conflict = None;
                 self.set_status(&id, "in-sync", "");
-                self.say(format!("{id}: sent ({} files, {})", m.file_count(), crate::util::human_bytes(m.bytes())));
+                self.say(format!(
+                    "{id}: sent ({} files, {})",
+                    m.file_count(),
+                    crate::util::human_bytes(m.bytes())
+                ));
                 if let Ok(h) = self.conn().and_then(|c| c.heads()) {
                     self.set_heads(h);
                 }
@@ -730,8 +826,8 @@ impl Engine {
                 self.refresh_heads()?;
                 let base = self.state.projects.get(&id).and_then(|p| p.base);
                 let head = self.heads.get(&id).and_then(|h| h.head);
-                if head.is_some() && head != base {
-                    let hm = self.manifest(&head.expect("head"))?;
+                if let Some(hv) = head.filter(|h| Some(*h) != base) {
+                    let hm = self.manifest(&hv)?;
                     if hm.same_content(&m) {
                         self.ps(&id).base = head;
                         self.set_status(&id, "in-sync", "");
@@ -743,11 +839,13 @@ impl Engine {
                             None => Manifest::new(&id, &self.host, 0, vec![]),
                         };
                         let s = self.scan(place, 0)?;
-                        return self.merge(place, &s, &bm, head.expect("head"));
+                        return self.merge(place, &s, &bm, hv);
                     }
                     return self.start_conflict(place, &m, head, base);
                 }
-                Err(io::Error::other("the server refused the version; trying again later"))
+                Err(io::Error::other(
+                    "the server refused the version; trying again later",
+                ))
             }
         }
     }
@@ -772,20 +870,30 @@ impl Engine {
             }
         }
         let total: u64 = todo.iter().map(|t| t.2 as u64).sum();
-        let tr = Transfer { project: place.id.clone(), dir: "up".into(), done: 0, total };
+        let tr = Transfer {
+            project: place.id.clone(),
+            dir: "up".into(),
+            done: 0,
+            total,
+        };
         self.set_transfer(Some(tr.clone()));
         let shared = self.transfer.clone();
         let notify = self.notify.clone();
         let mut it = todo.into_iter();
         let mut last = std::time::Instant::now();
         let mut next = move || -> io::Result<Option<(Hash, Vec<u8>)>> {
-            let Some((path, off, len, h)) = it.next() else { return Ok(None) };
+            let Some((path, off, len, h)) = it.next() else {
+                return Ok(None);
+            };
             let mut f = fs::File::open(&path)?;
             f.seek(SeekFrom::Start(off))?;
             let mut buf = vec![0u8; len];
             f.read_exact(&mut buf)?;
             if Hash::of(&buf) != h {
-                return Err(io::Error::other(format!("{} changed while it was sent; it is sent again later", path.display())));
+                return Err(io::Error::other(format!(
+                    "{} changed while it was sent; it is sent again later",
+                    path.display()
+                )));
             }
             Ok(Some((h, buf)))
         };
@@ -808,7 +916,9 @@ impl Engine {
         // Whole-file hashes of every scanned file here, from the caches.
         let mut idx = HashMap::new();
         for id in self.state.projects.keys() {
-            let Some(place) = self.place(id) else { continue };
+            let Some(place) = self.place(id) else {
+                continue;
+            };
             if let Ok(b) = fs::read(Self::cache_path(id)) {
                 if let Ok(c) = serde_json::from_slice::<Cache>(&b) {
                     for (rel, f) in c.files {
@@ -821,30 +931,54 @@ impl Engine {
     }
 
     /// Put version `v` on disk (atomic swap), unless the project is open here.
-    fn pull(&mut self, place: &Place, v: Hash, scan: Option<&Scan>, head: Option<&Head>) -> io::Result<()> {
+    fn pull(
+        &mut self,
+        place: &Place,
+        v: Hash,
+        scan: Option<&Scan>,
+        head: Option<&Head>,
+    ) -> io::Result<()> {
         let id = place.id.clone();
         if self.is_open_here(&id) {
             let from = head.map(|h| h.host.clone()).unwrap_or_default();
-            self.set_status(&id, "newer", format!("a newer version from {from} waits until the project is closed here"));
+            self.set_status(
+                &id,
+                "newer",
+                format!("a newer version from {from} waits until the project is closed here"),
+            );
             return Ok(());
         }
         if self.held(place) {
             self.set_status(&id, "newer", "held: the folder needs the owner");
             return Ok(());
         }
-        if scan.is_none() && !self.cfg.pull_new && self.state.projects.get(&id).and_then(|p| p.base).is_none() {
+        if scan.is_none()
+            && !self.cfg.pull_new
+            && self.state.projects.get(&id).and_then(|p| p.base).is_none()
+        {
             self.set_status(&id, "remote", "only on the server");
             return Ok(());
         }
         let m = self.manifest(&v)?;
         self.set_status(&id, "downloading", "");
-        let tr = Transfer { project: id.clone(), dir: "down".into(), done: 0, total: m.bytes() };
+        let tr = Transfer {
+            project: id.clone(),
+            dir: "down".into(),
+            done: 0,
+            total: m.bytes(),
+        };
         self.set_transfer(Some(tr));
         let idx = self.local_copy_index();
         let local_copy = |h: &Hash| idx.get(h).filter(|p| p.is_file()).cloned();
         let carry: Vec<String> = scan.map(|s| s.ignored.clone()).unwrap_or_default();
         let current = scan.map(|s| s.manifest.clone());
-        let plan = Plan { target: place.path.clone(), version: &m, current: current.as_ref(), carry: &carry, local_copy: &local_copy };
+        let plan = Plan {
+            target: place.path.clone(),
+            version: &m,
+            current: current.as_ref(),
+            carry: &carry,
+            local_copy: &local_copy,
+        };
         let mut conn = self.conn.take();
         if conn.is_none() {
             self.conn()?;
@@ -888,7 +1022,9 @@ impl Engine {
             }
         };
         let c = conn.as_mut().expect("connected");
-        let mut fetch = |hs: &[Hash], each: &mut dyn FnMut(Hash, Vec<u8>) -> io::Result<()>| c.get_all(hs, each);
+        let mut fetch = |hs: &[Hash], each: &mut dyn FnMut(Hash, Vec<u8>) -> io::Result<()>| {
+            c.get_all(hs, each)
+        };
         let r = materialize::materialize(&plan, &mut fetch, &mut still_same, &mut progress);
         self.conn = conn;
         let out = self.net(r)?;
@@ -899,7 +1035,9 @@ impl Engine {
         p.files = m.file_count() as u64;
         p.bytes = m.bytes();
         self.set_status(&id, "in-sync", "");
-        let from = head.map(|h| format!(" from {}", h.host)).unwrap_or_default();
+        let from = head
+            .map(|h| format!(" from {}", h.host))
+            .unwrap_or_default();
         self.say(format!(
             "{id}: fetched{from} ({} files, {} downloaded)",
             m.file_count(),
@@ -911,7 +1049,14 @@ impl Engine {
     /// No base, both sides exist: same content is adopted; content equal to
     /// an older version is adopted as base (and then updated); anything
     /// else is a conflict (or a merge for libraries). Nothing is lost.
-    fn import(&mut self, place: &Place, s: &Scan, server: Server, mode: Mode, busy: bool) -> io::Result<()> {
+    fn import(
+        &mut self,
+        place: &Place,
+        s: &Scan,
+        server: Server,
+        mode: Mode,
+        busy: bool,
+    ) -> io::Result<()> {
         let id = place.id.clone();
         let head = server.head.expect("head");
         let hm = self.manifest(&head)?;
@@ -923,7 +1068,12 @@ impl Engine {
         }
         let r = self.conn().and_then(|c| c.log(&id));
         let log = self.net(r)?;
-        for e in log.iter().rev().filter(|e| crate::store::has_version(&e.kind)).take(50) {
+        for e in log
+            .iter()
+            .rev()
+            .filter(|e| crate::store::has_version(&e.kind))
+            .take(50)
+        {
             let Some(v) = e.v else { continue };
             if v == head {
                 continue;
@@ -941,7 +1091,11 @@ impl Engine {
             }
         }
         if busy {
-            self.set_status(&id, "local-changes", "being written: waits for a quiet moment");
+            self.set_status(
+                &id,
+                "local-changes",
+                "being written: waits for a quiet moment",
+            );
             return Ok(());
         }
         if place.root.kind == RootKind::Library {
@@ -953,7 +1107,13 @@ impl Engine {
 
     /// Keep the local version on the server beside the head; the owner
     /// chooses later. The folder is not touched.
-    fn start_conflict(&mut self, place: &Place, m: &Manifest, head: Option<Hash>, base: Option<Hash>) -> io::Result<()> {
+    fn start_conflict(
+        &mut self,
+        place: &Place,
+        m: &Manifest,
+        head: Option<Hash>,
+        base: Option<Hash>,
+    ) -> io::Result<()> {
         let id = place.id.clone();
         let mut m = m.clone();
         m.parent = base;
@@ -966,23 +1126,51 @@ impl Engine {
         let kept = self.net(r)?;
         fs::create_dir_all(manifests_dir())?;
         write_atomic(&manifests_dir().join(kept.hex()), &bytes)?;
-        let other = self.heads.get(&id).map(|h| h.host.clone()).unwrap_or_default();
+        let other = self
+            .heads
+            .get(&id)
+            .map(|h| h.host.clone())
+            .unwrap_or_default();
         let p = self.ps(&id);
-        p.conflict = Some(ConflictState { head, kept, since: now() });
+        p.conflict = Some(ConflictState {
+            head,
+            kept,
+            since: now(),
+        });
         p.pending = false;
-        self.set_status(&id, "conflict", format!("changed here and on {other}: both are kept; choose in NIRUVAULT"));
-        self.say(format!("{id}: changed here and on {other}; both versions are kept, choose which to use"));
+        self.set_status(
+            &id,
+            "conflict",
+            format!("changed here and on {other}: both are kept; choose in NIRUVAULT"),
+        );
+        self.say(format!(
+            "{id}: changed here and on {other}; both versions are kept, choose which to use"
+        ));
         if let Ok(h) = self.conn().and_then(|c| c.heads()) {
             self.set_heads(h);
         }
         Ok(())
     }
 
-    fn refresh_conflict(&mut self, place: &Place, scan: Option<&Scan>, server: Server) -> io::Result<()> {
+    fn refresh_conflict(
+        &mut self,
+        place: &Place,
+        scan: Option<&Scan>,
+        server: Server,
+    ) -> io::Result<()> {
         let id = place.id.clone();
-        let c = self.state.projects.get(&id).and_then(|p| p.conflict.clone()).expect("conflict");
+        let c = self
+            .state
+            .projects
+            .get(&id)
+            .and_then(|p| p.conflict.clone())
+            .expect("conflict");
         let Some(s) = scan else {
-            self.set_status(&id, "conflict", "the folder is gone here; choose in NIRUVAULT");
+            self.set_status(
+                &id,
+                "conflict",
+                "the folder is gone here; choose in NIRUVAULT",
+            );
             return Ok(());
         };
         // Same as the server's head now (copied by hand): settled.
@@ -1002,7 +1190,12 @@ impl Engine {
         let km = self.manifest(&c.kept)?;
         if !km.same_content(&s.manifest) && s.busy.is_empty() {
             // More work here since: keep the newer local version instead.
-            self.start_conflict(place, &s.manifest, server.head, self.state.projects.get(&id).and_then(|p| p.base))?;
+            self.start_conflict(
+                place,
+                &s.manifest,
+                server.head,
+                self.state.projects.get(&id).and_then(|p| p.base),
+            )?;
             return Ok(());
         }
         if server.head != c.head {
@@ -1010,8 +1203,16 @@ impl Engine {
                 cs.head = server.head;
             }
         }
-        let other = self.heads.get(&id).map(|h| h.host.clone()).unwrap_or_default();
-        self.set_status(&id, "conflict", format!("changed here and on {other}: both are kept; choose in NIRUVAULT"));
+        let other = self
+            .heads
+            .get(&id)
+            .map(|h| h.host.clone())
+            .unwrap_or_default();
+        self.set_status(
+            &id,
+            "conflict",
+            format!("changed here and on {other}: both are kept; choose in NIRUVAULT"),
+        );
         Ok(())
     }
 
@@ -1031,7 +1232,9 @@ impl Engine {
             self.upload(place, &s.manifest)?;
             let host = self.host.clone();
             let bytes = m.to_bytes();
-            let r = self.conn().and_then(|c| c.commit(&id, Some(head), "commit", &host, "merge", None, &bytes));
+            let r = self
+                .conn()
+                .and_then(|c| c.commit(&id, Some(head), "commit", &host, "merge", None, &bytes));
             match self.net(r)? {
                 Ok(v) => {
                     fs::create_dir_all(manifests_dir())?;
@@ -1042,7 +1245,11 @@ impl Engine {
                     }
                     v
                 }
-                Err(_) => return Err(io::Error::other("the library changed again during the merge; trying again")),
+                Err(_) => {
+                    return Err(io::Error::other(
+                        "the library changed again during the merge; trying again",
+                    ))
+                }
             }
         };
         if m.same_content(&s.manifest) {
@@ -1064,7 +1271,9 @@ impl Engine {
     }
 
     fn resolve_inner(&mut self, id: &str, choice: &str) -> io::Result<String> {
-        let place = self.place(id).ok_or_else(|| io::Error::other("no such project"))?;
+        let place = self
+            .place(id)
+            .ok_or_else(|| io::Error::other("no such project"))?;
         let c = self
             .state
             .projects
@@ -1079,21 +1288,42 @@ impl Engine {
             "mine" => {
                 let s = self.scan(&place, 0)?;
                 if !s.busy.is_empty() {
-                    return Err(io::Error::other("files are still being written; try again in a moment"));
+                    return Err(io::Error::other(
+                        "files are still being written; try again in a moment",
+                    ));
                 }
                 self.ps(id).conflict = None;
                 let base = self.state.projects.get(id).and_then(|p| p.base);
-                self.push(&place, &s.manifest, server_head, "resolve", Some(host), base)?;
-                Ok("This computer's version is now the newest; the other stays in the history.".into())
+                self.push(
+                    &place,
+                    &s.manifest,
+                    server_head,
+                    "resolve",
+                    Some(host),
+                    base,
+                )?;
+                Ok(
+                    "This computer's version is now the newest; the other stays in the history."
+                        .into(),
+                )
             }
             "theirs" => {
                 let v = server_head.ok_or_else(|| io::Error::other("the server has no version"))?;
-                let s = if place.path.exists() { Some(self.scan(&place, 0)?) } else { None };
+                let s = if place.path.exists() {
+                    Some(self.scan(&place, 0)?)
+                } else {
+                    None
+                };
                 if let Some(s) = &s {
                     let km = self.manifest(&c.kept)?;
                     if !km.same_content(&s.manifest) {
                         // Keep the latest local work first.
-                        self.start_conflict(&place, &s.manifest, server_head, self.state.projects.get(id).and_then(|p| p.base))?;
+                        self.start_conflict(
+                            &place,
+                            &s.manifest,
+                            server_head,
+                            self.state.projects.get(id).and_then(|p| p.base),
+                        )?;
                     }
                 }
                 self.ps(id).conflict = None;
@@ -1105,25 +1335,50 @@ impl Engine {
             "both" => {
                 let v = server_head.ok_or_else(|| io::Error::other("the server has no version"))?;
                 if place.root.kind == RootKind::Library {
-                    return Err(io::Error::other("libraries merge; there is nothing to keep twice"));
+                    return Err(io::Error::other(
+                        "libraries merge; there is nothing to keep twice",
+                    ));
                 }
                 let h = head.clone().unwrap_or_default();
                 let when = crate::util::local_time(h.time).replace(':', ".");
-                let sib_name = format!("{} ({} {when})", place.name, if h.host.is_empty() { "vault" } else { &h.host });
+                let sib_name = format!(
+                    "{} ({} {when})",
+                    place.name,
+                    if h.host.is_empty() { "vault" } else { &h.host }
+                );
                 let sib_id = format!("{}/{sib_name}", place.root.name);
-                let sib = self.place(&sib_id).ok_or_else(|| io::Error::other("bad name"))?;
+                let sib = self
+                    .place(&sib_id)
+                    .ok_or_else(|| io::Error::other("bad name"))?;
                 if sib.path.exists() {
-                    return Err(io::Error::other(format!("{} exists already", sib.path.display())));
+                    return Err(io::Error::other(format!(
+                        "{} exists already",
+                        sib.path.display()
+                    )));
                 }
                 let hm = self.manifest(&v)?;
                 let mut copy = Manifest::new(&sib_id, &h.host, hm.time, hm.files.clone());
                 copy.parent = None;
                 // The copy is a new project in the vault (its content is there).
                 let bytes = copy.to_bytes();
-                let r = self.conn().and_then(|cn| cn.commit(&sib_id, None, "commit", &host, &format!("copy of {id}"), None, &bytes));
+                let r = self.conn().and_then(|cn| {
+                    cn.commit(
+                        &sib_id,
+                        None,
+                        "commit",
+                        &host,
+                        &format!("copy of {id}"),
+                        None,
+                        &bytes,
+                    )
+                });
                 let nv = match self.net(r)? {
                     Ok(nv) => nv,
-                    Err(_) => return Err(io::Error::other(format!("{sib_id} exists in the vault already"))),
+                    Err(_) => {
+                        return Err(io::Error::other(format!(
+                            "{sib_id} exists in the vault already"
+                        )))
+                    }
                 };
                 fs::create_dir_all(manifests_dir())?;
                 write_atomic(&manifests_dir().join(nv.hex()), &bytes)?;
@@ -1134,8 +1389,17 @@ impl Engine {
                 let s = self.scan(&place, 0)?;
                 self.ps(id).conflict = None;
                 let base = self.state.projects.get(id).and_then(|p| p.base);
-                self.push(&place, &s.manifest, server_head, "resolve", Some(host), base)?;
-                Ok(format!("Both kept: the other version is now \"{sib_name}\"."))
+                self.push(
+                    &place,
+                    &s.manifest,
+                    server_head,
+                    "resolve",
+                    Some(host),
+                    base,
+                )?;
+                Ok(format!(
+                    "Both kept: the other version is now \"{sib_name}\"."
+                ))
             }
             _ => Err(io::Error::other("choose mine, theirs or both")),
         }
@@ -1151,7 +1415,9 @@ impl Engine {
     }
 
     fn restore_inner(&mut self, id: &str, version: &str) -> io::Result<String> {
-        let place = self.place(id).ok_or_else(|| io::Error::other("no such project"))?;
+        let place = self
+            .place(id)
+            .ok_or_else(|| io::Error::other("no such project"))?;
         let r = self.conn().and_then(|c| c.log(id));
         let log = self.net(r)?;
         let v = log
@@ -1168,7 +1434,9 @@ impl Engine {
                 let s = self.scan(&place, 0)?;
                 let bm = self.manifest(&b)?;
                 if !s.manifest.same_content(&bm) {
-                    return Err(io::Error::other("this computer has changes that are not sent yet: sync first"));
+                    return Err(io::Error::other(
+                        "this computer has changes that are not sent yet: sync first",
+                    ));
                 }
             }
         }
@@ -1177,7 +1445,17 @@ impl Engine {
         m.parent = server_head;
         let bytes = m.to_bytes();
         let host = self.host.clone();
-        let r = self.conn().and_then(|c| c.commit(id, server_head, "restore", &host, &format!("restore {}", v.short()), None, &bytes));
+        let r = self.conn().and_then(|c| {
+            c.commit(
+                id,
+                server_head,
+                "restore",
+                &host,
+                &format!("restore {}", v.short()),
+                None,
+                &bytes,
+            )
+        });
         match self.net(r)? {
             Ok(nv) => {
                 fs::create_dir_all(manifests_dir())?;
@@ -1187,7 +1465,11 @@ impl Engine {
                     return Ok(format!("Version {} is the newest in the vault; this computer's copy is unknown to the vault, so sync decides.", v.short()));
                 }
                 let h = self.heads.get(id).cloned();
-                let s = if place.path.exists() { Some(self.scan(&place, 0)?) } else { None };
+                let s = if place.path.exists() {
+                    Some(self.scan(&place, 0)?)
+                } else {
+                    None
+                };
                 self.pull(&place, nv, s.as_ref(), h.as_ref())?;
                 Ok(format!("Version {} is back (as a new version).", v.short()))
             }
@@ -1203,7 +1485,11 @@ impl Engine {
     /// What changed from version `a` to `b` (None: this computer's folder).
     pub fn diff(&mut self, id: &str, a: &str, b: Option<&str>) -> io::Result<Diff> {
         let log = self.log(id)?;
-        let find = |q: &str| log.iter().filter_map(|e| e.v).find(|v| v.hex().starts_with(&q.to_ascii_lowercase()));
+        let find = |q: &str| {
+            log.iter()
+                .filter_map(|e| e.v)
+                .find(|v| v.hex().starts_with(&q.to_ascii_lowercase()))
+        };
         let va = find(a).ok_or_else(|| io::Error::other(format!("no version {a}")))?;
         let ma = self.manifest(&va)?;
         let mb = match b {
@@ -1212,7 +1498,9 @@ impl Engine {
                 self.manifest(&vb)?
             }
             None => {
-                let place = self.place(id).ok_or_else(|| io::Error::other("no such project"))?;
+                let place = self
+                    .place(id)
+                    .ok_or_else(|| io::Error::other("no such project"))?;
                 self.scan(&place, 0)?.manifest
             }
         };
@@ -1223,16 +1511,31 @@ impl Engine {
     /// is unsent, and say who else has it open.
     pub fn open(&mut self, path: &Path, app: &str) -> OpenAnswer {
         let Some(place) = self.project_of(path) else {
-            return OpenAnswer { project: String::new(), action: "not-in-vault".into(), locked_by: None, message: String::new() };
+            return OpenAnswer {
+                project: String::new(),
+                action: "not-in-vault".into(),
+                locked_by: None,
+                message: String::new(),
+            };
         };
         let id = place.id.clone();
         if !self.cfg.enabled {
-            return OpenAnswer { project: id, action: "not-in-vault".into(), locked_by: None, message: "NIRUVAULT is off on this computer".into() };
+            return OpenAnswer {
+                project: id,
+                action: "not-in-vault".into(),
+                locked_by: None,
+                message: "NIRUVAULT is off on this computer".into(),
+            };
         }
         self.ps(&id).open = Some((app.to_string(), now()));
         let _ = self.state.save();
         if self.refresh_heads().is_err() {
-            return OpenAnswer { project: id, action: "offline".into(), locked_by: None, message: format!("the vault is not reachable ({})", self.server_note) };
+            return OpenAnswer {
+                project: id,
+                action: "offline".into(),
+                locked_by: None,
+                message: format!("the vault is not reachable ({})", self.server_note),
+            };
         }
         let mut locked_by = None;
         if self.heads.contains_key(&id) {
@@ -1245,7 +1548,11 @@ impl Engine {
         // mark lifted for this one pass.
         let base_before = self.state.projects.get(&id).and_then(|p| p.base);
         let mark = self.ps(&id).open.take();
-        let r = if self.state.paused { Ok(()) } else { self.sync_one(&id, Mode::PullOnly) };
+        let r = if self.state.paused {
+            Ok(())
+        } else {
+            self.sync_one(&id, Mode::PullOnly)
+        };
         self.ps(&id).open = mark;
         let _ = self.state.save();
         let p = self.state.projects.get(&id).cloned().unwrap_or_default();
@@ -1261,16 +1568,30 @@ impl Engine {
             "newest"
         };
         let message = match (&locked_by, action) {
-            (Some(l), _) => format!("open on {} ({}) since {}", l.host, l.app, crate::util::local_time(l.since)),
+            (Some(l), _) => format!(
+                "open on {} ({}) since {}",
+                l.host,
+                l.app,
+                crate::util::local_time(l.since)
+            ),
             (None, "pulled") => "fetched the newest version".into(),
-            (None, "conflict") => "changed here and elsewhere: both are kept, choose in NIRUVAULT".into(),
+            (None, "conflict") => {
+                "changed here and elsewhere: both are kept, choose in NIRUVAULT".into()
+            }
             _ => String::new(),
         };
-        OpenAnswer { project: id, action: action.into(), locked_by, message }
+        OpenAnswer {
+            project: id,
+            action: action.into(),
+            locked_by,
+            message,
+        }
     }
 
     pub fn close(&mut self, path: &Path) -> io::Result<()> {
-        let Some(place) = self.project_of(path) else { return Ok(()) };
+        let Some(place) = self.project_of(path) else {
+            return Ok(());
+        };
         let id = place.id.clone();
         self.ps(&id).open = None;
         let _ = self.state.save();
@@ -1305,11 +1626,17 @@ impl Engine {
         let ids = self.all_ids();
         let mut projects = Vec::new();
         for id in ids {
-            let Some(place) = self.place(&id) else { continue };
+            let Some(place) = self.place(&id) else {
+                continue;
+            };
             let p = self.state.projects.get(&id).cloned().unwrap_or_default();
             let h = self.heads.get(&id).cloned();
             let mut status = if p.status.is_empty() {
-                if place.path.exists() { "new".to_string() } else { "remote".to_string() }
+                if place.path.exists() {
+                    "new".to_string()
+                } else {
+                    "remote".to_string()
+                }
             } else {
                 p.status.clone()
             };
@@ -1323,41 +1650,71 @@ impl Engine {
                     }
                 }
             }
-            let lock = h.as_ref().and_then(|h| h.lock.clone()).filter(|l| l.expires > now()).map(|l| ViewLock {
-                mine: l.host == self.host,
-                host: l.host,
-                app: l.app,
-                since: l.since,
-            });
+            let lock = h
+                .as_ref()
+                .and_then(|h| h.lock.clone())
+                .filter(|l| l.expires > now())
+                .map(|l| ViewLock {
+                    mine: l.host == self.host,
+                    host: l.host,
+                    app: l.app,
+                    since: l.since,
+                });
             projects.push(ViewProject {
                 id: id.clone(),
                 root: place.root.name.clone(),
                 name: place.name.clone(),
-                kind: if place.root.kind == RootKind::Library { "library".into() } else { "project".into() },
+                kind: if place.root.kind == RootKind::Library {
+                    "library".into()
+                } else {
+                    "project".into()
+                },
                 path: place.path.to_string_lossy().to_string(),
                 status,
                 detail: p.detail.clone(),
                 version: p.base.map(|b| b.short()).unwrap_or_default(),
-                head: h.as_ref().and_then(|h| h.head).map(|v| v.short()).unwrap_or_default(),
+                head: h
+                    .as_ref()
+                    .and_then(|h| h.head)
+                    .map(|v| v.short())
+                    .unwrap_or_default(),
                 head_host: h.as_ref().map(|h| h.host.clone()).unwrap_or_default(),
                 head_time: h.as_ref().map(|h| h.time).unwrap_or(0),
-                files: if p.files > 0 { p.files } else { h.as_ref().map(|h| h.files).unwrap_or(0) },
-                bytes: if p.bytes > 0 { p.bytes } else { h.as_ref().map(|h| h.bytes).unwrap_or(0) },
+                files: if p.files > 0 {
+                    p.files
+                } else {
+                    h.as_ref().map(|h| h.files).unwrap_or(0)
+                },
+                bytes: if p.bytes > 0 {
+                    p.bytes
+                } else {
+                    h.as_ref().map(|h| h.bytes).unwrap_or(0)
+                },
                 last_sync: p.last_sync,
                 lock,
                 open_here: p.open.as_ref().map(|o| o.0.clone()),
-                conflicts: h.as_ref().map(|h| h.conflicts.iter().map(|c| c.host.clone()).collect()).unwrap_or_default(),
+                conflicts: h
+                    .as_ref()
+                    .map(|h| h.conflicts.iter().map(|c| c.host.clone()).collect())
+                    .unwrap_or_default(),
             });
         }
         let transfer = self.transfer.lock().ok().and_then(|g| g.clone());
-        let attention = projects.iter().any(|p| matches!(p.status.as_str(), "conflict" | "error" | "trashed")) || !self.state.held_roots.is_empty();
+        let attention = projects
+            .iter()
+            .any(|p| matches!(p.status.as_str(), "conflict" | "error" | "trashed"))
+            || !self.state.held_roots.is_empty();
         let summary = if !self.cfg.enabled {
             "off"
         } else if self.state.paused {
             "paused"
         } else if attention {
             "attention"
-        } else if transfer.is_some() || projects.iter().any(|p| matches!(p.status.as_str(), "uploading" | "downloading")) {
+        } else if transfer.is_some()
+            || projects
+                .iter()
+                .any(|p| matches!(p.status.as_str(), "uploading" | "downloading"))
+        {
             "syncing"
         } else if !self.online {
             "offline"
@@ -1367,7 +1724,11 @@ impl Engine {
         View {
             agent: env!("CARGO_PKG_VERSION").into(),
             host: self.host.clone(),
-            server: self.cfg.server().map(|s| s.name.clone()).unwrap_or_default(),
+            server: self
+                .cfg
+                .server()
+                .map(|s| s.name.clone())
+                .unwrap_or_default(),
             server_note: self.server_note.clone(),
             enabled: self.cfg.enabled,
             online: self.online,

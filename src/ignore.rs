@@ -76,7 +76,12 @@ impl Rules {
         let lower = rel.to_ascii_lowercase();
         let name = lower.rsplit('/').next().unwrap_or(&lower);
         self.pats.iter().any(|p| {
-            (!p.dir_only || is_dir) && if p.anchored { glob(&p.glob, &lower) } else { glob(&p.glob, name) }
+            (!p.dir_only || is_dir)
+                && if p.anchored {
+                    glob(&p.glob, &lower)
+                } else {
+                    glob(&p.glob, name)
+                }
         })
     }
 }

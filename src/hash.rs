@@ -150,7 +150,9 @@ mod tests {
 
     #[test]
     fn chunks_cut_at_the_chunk_size_in_any_write_pattern() {
-        let data: Vec<u8> = (0..(CHUNK * 2 + 77)).map(|i| (i * 31 % 251) as u8).collect();
+        let data: Vec<u8> = (0..(CHUNK * 2 + 77))
+            .map(|i| (i * 31 % 251) as u8)
+            .collect();
         let mut a = Hasher::new();
         a.update(&data);
         let mut b = Hasher::new();

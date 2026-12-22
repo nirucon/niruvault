@@ -12,6 +12,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+/// Fetch these objects in order, giving each to the callback.
+pub type Fetch<'a> =
+    dyn FnMut(&[Hash], &mut dyn FnMut(Hash, Vec<u8>) -> io::Result<()>) -> io::Result<()> + 'a;
+
 /// Where versions are built: `ROOT/.niruvault/stage/`.
 pub fn stage_root(root: &Path) -> PathBuf {
     root.join(".niruvault").join("stage")
@@ -26,6 +30,18 @@ pub fn clean_stages(root: &Path) {
     }
 }
 
+/// renameat2 through the raw system call (musl has no wrapper).
+unsafe fn renameat2(a: &CString, b: &CString, flags: libc::c_uint) -> libc::c_long {
+    libc::syscall(
+        libc::SYS_renameat2,
+        libc::AT_FDCWD,
+        a.as_ptr(),
+        libc::AT_FDCWD,
+        b.as_ptr(),
+        flags,
+    )
+}
+
 fn cpath(p: &Path) -> io::Result<CString> {
     CString::new(p.as_os_str().as_bytes()).map_err(|_| io::Error::other("path with NUL"))
 }
@@ -34,7 +50,7 @@ fn cpath(p: &Path) -> io::Result<CString> {
 pub fn exchange(a: &Path, b: &Path) -> io::Result<()> {
     let (ca, cb) = (cpath(a)?, cpath(b)?);
     // SAFETY: valid C strings; AT_FDCWD for both.
-    let r = unsafe { libc::renameat2(libc::AT_FDCWD, ca.as_ptr(), libc::AT_FDCWD, cb.as_ptr(), libc::RENAME_EXCHANGE) };
+    let r = unsafe { renameat2(&ca, &cb, libc::RENAME_EXCHANGE) };
     if r != 0 {
         return Err(io::Error::last_os_error());
     }
@@ -45,7 +61,7 @@ pub fn exchange(a: &Path, b: &Path) -> io::Result<()> {
 pub fn rename_new(a: &Path, b: &Path) -> io::Result<()> {
     let (ca, cb) = (cpath(a)?, cpath(b)?);
     // SAFETY: as above.
-    let r = unsafe { libc::renameat2(libc::AT_FDCWD, ca.as_ptr(), libc::AT_FDCWD, cb.as_ptr(), libc::RENAME_NOREPLACE) };
+    let r = unsafe { renameat2(&ca, &cb, libc::RENAME_NOREPLACE) };
     if r != 0 {
         return Err(io::Error::last_os_error());
     }
@@ -58,11 +74,24 @@ fn set_mtime(path: &Path, ns: i64) {
     }
     let Ok(c) = cpath(path) else { return };
     let ts = [
-        libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT },
-        libc::timespec { tv_sec: ns.div_euclid(1_000_000_000) as libc::time_t, tv_nsec: ns.rem_euclid(1_000_000_000) as _ },
+        libc::timespec {
+            tv_sec: 0,
+            tv_nsec: libc::UTIME_OMIT,
+        },
+        libc::timespec {
+            tv_sec: ns.div_euclid(1_000_000_000) as libc::time_t,
+            tv_nsec: ns.rem_euclid(1_000_000_000) as _,
+        },
     ];
     // SAFETY: valid path and timespec array.
-    unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), ts.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
+    unsafe {
+        libc::utimensat(
+            libc::AT_FDCWD,
+            c.as_ptr(),
+            ts.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
 }
 
 /// Copy with a reflink when the file system can, else bytes; checks the
@@ -110,15 +139,22 @@ pub struct Outcome {
 /// `still_same()` says the folder did not change meanwhile, swap it in.
 pub fn materialize(
     plan: &Plan,
-    fetch: &mut dyn FnMut(&[Hash], &mut dyn FnMut(Hash, Vec<u8>) -> io::Result<()>) -> io::Result<()>,
+    fetch: &mut Fetch,
     still_same: &mut dyn FnMut() -> bool,
     progress: &mut dyn FnMut(u64),
 ) -> io::Result<Outcome> {
-    let root = plan.target.parent().ok_or_else(|| io::Error::other("project without a parent folder"))?;
+    let root = plan
+        .target
+        .parent()
+        .ok_or_else(|| io::Error::other("project without a parent folder"))?;
     fs::create_dir_all(root)?;
     let sr = stage_root(root);
     fs::create_dir_all(&sr)?;
-    let stage = sr.join(format!("{}-{}", std::process::id(), crate::scan::now_nanos()));
+    let stage = sr.join(format!(
+        "{}-{}",
+        std::process::id(),
+        crate::scan::now_nanos()
+    ));
     let result = build(plan, &stage, fetch, progress);
     let out = match result {
         Ok(o) => o,
@@ -129,7 +165,9 @@ pub fn materialize(
     };
     if !still_same() {
         let _ = fs::remove_dir_all(&stage);
-        return Err(io::Error::other("the project changed while the new version was fetched; it was left as it is"));
+        return Err(io::Error::other(
+            "the project changed while the new version was fetched; it was left as it is",
+        ));
     }
     if plan.target.exists() {
         exchange(&stage, &plan.target)?;
@@ -145,11 +183,15 @@ pub fn materialize(
 fn build(
     plan: &Plan,
     stage: &Path,
-    fetch: &mut dyn FnMut(&[Hash], &mut dyn FnMut(Hash, Vec<u8>) -> io::Result<()>) -> io::Result<()>,
+    fetch: &mut Fetch,
     progress: &mut dyn FnMut(u64),
 ) -> io::Result<Outcome> {
     fs::create_dir(stage)?;
-    let mut out = Outcome { downloaded: 0, linked: 0, copied: 0 };
+    let mut out = Outcome {
+        downloaded: 0,
+        linked: 0,
+        copied: 0,
+    };
     let cur_dir = plan.target.clone();
     let current: HashMap<&str, &crate::manifest::Entry> = plan
         .current
@@ -161,14 +203,23 @@ fn build(
         .files
         .iter()
         .filter(|e| e.kind == Kind::File)
-        .filter(|e| !current.get(e.path.as_str()).map(|c| c.same_content(e)).unwrap_or(false))
+        .filter(|e| {
+            !current
+                .get(e.path.as_str())
+                .map(|c| c.same_content(e))
+                .unwrap_or(false)
+        })
         .map(|e| e.size)
         .sum();
     let (free, _) = crate::util::disk_space(stage);
     if free > 0 && need + (64 << 20) > free {
         return Err(io::Error::new(
             io::ErrorKind::StorageFull,
-            format!("not enough room: {} needed, {} free", crate::util::human_bytes(need), crate::util::human_bytes(free)),
+            format!(
+                "not enough room: {} needed, {} free",
+                crate::util::human_bytes(need),
+                crate::util::human_bytes(free)
+            ),
         ));
     }
     let mut later: Vec<(PathBuf, &crate::manifest::Entry)> = Vec::new();
@@ -184,7 +235,10 @@ fn build(
                 let hash = e.hash.unwrap_or(Hash([0; 32]));
                 if e.size == 0 {
                     File::create(&dst)?;
-                } else if current.get(e.path.as_str()).map(|c| c.same_content(e)).unwrap_or(false)
+                } else if current
+                    .get(e.path.as_str())
+                    .map(|c| c.same_content(e))
+                    .unwrap_or(false)
                     && fs::hard_link(cur_dir.join(&e.path), &dst).is_ok()
                 {
                     out.linked += 1;
@@ -220,7 +274,10 @@ fn build(
         drop(f);
         let (whole, _) = h.finish();
         if Some(whole) != e.hash {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} did not arrive whole", e.path)));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{} did not arrive whole", e.path),
+            ));
         }
         out.downloaded += 1;
         finish_file(&dst, e)?;
@@ -304,17 +361,32 @@ mod tests {
             "h",
             0,
             vec![
-                Entry::file("Song.RPP", 2, 1_700_000_000_000_000_000, false, Hash::of(b"v2"), vec![]),
+                Entry::file(
+                    "Song.RPP",
+                    2,
+                    1_700_000_000_000_000_000,
+                    false,
+                    Hash::of(b"v2"),
+                    vec![],
+                ),
                 Entry::file("kick.wav", 4, 0, false, Hash::of(b"kick"), vec![]),
                 Entry::file("snare.wav", 5, 0, false, Hash::of(b"snare"), vec![]),
                 Entry::dir("Renders"),
             ],
         );
-        let objects: HashMap<Hash, Vec<u8>> =
-            [b"v2".to_vec(), b"snare".to_vec()].into_iter().map(|v| (Hash::of(&v), v)).collect();
+        let objects: HashMap<Hash, Vec<u8>> = [b"v2".to_vec(), b"snare".to_vec()]
+            .into_iter()
+            .map(|v| (Hash::of(&v), v))
+            .collect();
         let carry = vec!["kick.wav.reapeaks".to_string()];
         let none = |_: &Hash| None;
-        let plan = Plan { target: p.clone(), version: &new, current: Some(&cur), carry: &carry, local_copy: &none };
+        let plan = Plan {
+            target: p.clone(),
+            version: &new,
+            current: Some(&cur),
+            carry: &carry,
+            local_copy: &none,
+        };
         let mut fetched = 0;
         let out = materialize(
             &plan,
@@ -348,12 +420,33 @@ mod tests {
         let p = d.join("Song");
         fs::create_dir_all(&p).unwrap();
         fs::write(p.join("a"), b"old").unwrap();
-        let new = Manifest::new("reaper/Song", "h", 0, vec![Entry::file("a", 3, 0, false, Hash::of(b"new"), vec![])]);
+        let new = Manifest::new(
+            "reaper/Song",
+            "h",
+            0,
+            vec![Entry::file("a", 3, 0, false, Hash::of(b"new"), vec![])],
+        );
         let none = |_: &Hash| None;
-        let plan = Plan { target: p.clone(), version: &new, current: None, carry: &[], local_copy: &none };
-        let r = materialize(&plan, &mut |_, each| each(Hash::of(b"bad"), b"bad".to_vec()), &mut || true, &mut |_| {});
+        let plan = Plan {
+            target: p.clone(),
+            version: &new,
+            current: None,
+            carry: &[],
+            local_copy: &none,
+        };
+        let r = materialize(
+            &plan,
+            &mut |_, each| each(Hash::of(b"bad"), b"bad".to_vec()),
+            &mut || true,
+            &mut |_| {},
+        );
         assert!(r.is_err());
-        let r = materialize(&plan, &mut |_, _| Err(io::Error::other("network gone")), &mut || true, &mut |_| {});
+        let r = materialize(
+            &plan,
+            &mut |_, _| Err(io::Error::other("network gone")),
+            &mut || true,
+            &mut |_| {},
+        );
         assert!(r.is_err());
         assert_eq!(fs::read(p.join("a")).unwrap(), b"old");
         assert!(fs::read_dir(stage_root(&d)).unwrap().next().is_none());

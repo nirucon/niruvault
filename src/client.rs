@@ -3,7 +3,9 @@
 
 use crate::config::Server;
 use crate::hash::Hash;
-use crate::proto::{read_frame, write_frame, DuInfo, Head, Lock, LogEntry, Request, Response, PROTOCOL};
+use crate::proto::{
+    read_frame, write_frame, DuInfo, Head, Lock, LogEntry, Request, Response, PROTOCOL,
+};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -24,12 +26,18 @@ const WINDOW: usize = 16;
 
 pub fn ssh_args(dest: &str) -> Vec<String> {
     [
-        "-o", "BatchMode=yes",
-        "-o", "StrictHostKeyChecking=accept-new",
-        "-o", "ConnectTimeout=10",
-        "-o", "ServerAliveInterval=60",
-        "-o", "ServerAliveCountMax=3",
-        "-o", "LogLevel=ERROR",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "ServerAliveInterval=60",
+        "-o",
+        "ServerAliveCountMax=3",
+        "-o",
+        "LogLevel=ERROR",
         "-T",
     ]
     .iter()
@@ -54,7 +62,16 @@ impl Conn {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| io::Error::other(format!("cannot start {}: {e}", if server.ssh == "local" { "the server" } else { "ssh" })))?;
+            .map_err(|e| {
+                io::Error::other(format!(
+                    "cannot start {}: {e}",
+                    if server.ssh == "local" {
+                        "the server"
+                    } else {
+                        "ssh"
+                    }
+                ))
+            })?;
         let stderr = Arc::new(Mutex::new(String::new()));
         if let Some(mut e) = child.stderr.take() {
             let keep = stderr.clone();
@@ -68,14 +85,29 @@ impl Conn {
                         s.push_str(&String::from_utf8_lossy(&buf[..n]));
                         if s.len() > 4000 {
                             let cut = s.len() - 2000;
-                            *s = s[s.char_indices().find(|(i, _)| *i >= cut).map(|(i, _)| i).unwrap_or(0)..].to_string();
+                            *s = s[s
+                                .char_indices()
+                                .find(|(i, _)| *i >= cut)
+                                .map(|(i, _)| i)
+                                .unwrap_or(0)..]
+                                .to_string();
                         }
                     }
                 }
             });
         }
-        let out: Box<dyn Read + Send> = Box::new(child.stdout.take().ok_or_else(|| io::Error::other("no stdout"))?);
-        let inp: Box<dyn Write + Send> = Box::new(child.stdin.take().ok_or_else(|| io::Error::other("no stdin"))?);
+        let out: Box<dyn Read + Send> = Box::new(
+            child
+                .stdout
+                .take()
+                .ok_or_else(|| io::Error::other("no stdout"))?,
+        );
+        let inp: Box<dyn Write + Send> = Box::new(
+            child
+                .stdin
+                .take()
+                .ok_or_else(|| io::Error::other("no stdin"))?,
+        );
         let mut c = Conn {
             child: Some(child),
             r: BufReader::with_capacity(1 << 20, out),
@@ -105,8 +137,20 @@ impl Conn {
     }
 
     fn hello(&mut self, host: &str) -> io::Result<()> {
-        match self.call(&Request::Hello { protocol: PROTOCOL, host: host.into(), version: env!("CARGO_PKG_VERSION").into() }, &[])? {
-            Response::Hello { version, host, time, .. } => {
+        match self.call(
+            &Request::Hello {
+                protocol: PROTOCOL,
+                host: host.into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+            },
+            &[],
+        )? {
+            Response::Hello {
+                version,
+                host,
+                time,
+                ..
+            } => {
                 self.server_version = version;
                 self.server_host = host;
                 self.skew = time - crate::util::now();
@@ -118,7 +162,11 @@ impl Conn {
 
     /// The reason a broken connection gave (ssh's last words).
     pub fn why(&self, e: &io::Error) -> String {
-        let s = self.stderr.lock().map(|s| s.trim().to_string()).unwrap_or_default();
+        let s = self
+            .stderr
+            .lock()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
         let last = s.lines().last().unwrap_or("").trim().to_string();
         if last.is_empty() {
             e.to_string()
@@ -136,10 +184,18 @@ impl Conn {
         match read_frame::<_, Response>(&mut self.r) {
             Ok(Some(x)) => Ok(x),
             Ok(None) => {
-                let msg = self.stderr.lock().map(|s| s.trim().to_string()).unwrap_or_default();
+                let msg = self
+                    .stderr
+                    .lock()
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
                 Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
-                    if msg.is_empty() { "the server closed the connection".to_string() } else { msg.lines().last().unwrap_or("").to_string() },
+                    if msg.is_empty() {
+                        "the server closed the connection".to_string()
+                    } else {
+                        msg.lines().last().unwrap_or("").to_string()
+                    },
                 ))
             }
             Err(e) => Err(e),
@@ -148,12 +204,9 @@ impl Conn {
 
     pub fn call(&mut self, req: &Request, data: &[u8]) -> io::Result<Response> {
         self.send(req, data)?;
-        loop {
-            let (r, _) = self.recv()?;
-            match r {
-                Response::Err { msg } => return Err(io::Error::other(msg)),
-                other => return Ok(other),
-            }
+        match self.recv()?.0 {
+            Response::Err { msg } => Err(io::Error::other(msg)),
+            other => Ok(other),
         }
     }
 
@@ -165,7 +218,12 @@ impl Conn {
     }
 
     pub fn log(&mut self, project: &str) -> io::Result<Vec<LogEntry>> {
-        match self.call(&Request::Log { project: project.into() }, &[])? {
+        match self.call(
+            &Request::Log {
+                project: project.into(),
+            },
+            &[],
+        )? {
             Response::Log { entries } => Ok(entries),
             o => Err(unexpected(o)),
         }
@@ -175,7 +233,12 @@ impl Conn {
     pub fn lacking(&mut self, hashes: &[Hash]) -> io::Result<Vec<Hash>> {
         let mut out = Vec::new();
         for part in hashes.chunks(8192) {
-            match self.call(&Request::Have { hashes: part.to_vec() }, &[])? {
+            match self.call(
+                &Request::Have {
+                    hashes: part.to_vec(),
+                },
+                &[],
+            )? {
                 Response::Lacking { hashes } => out.extend(hashes),
                 o => return Err(unexpected(o)),
             }
@@ -193,7 +256,11 @@ impl Conn {
         let mut flight: std::collections::VecDeque<u64> = Default::default();
         let mut first_err: Option<io::Error> = None;
         loop {
-            let item = if first_err.is_none() { next() } else { Ok(None) };
+            let item = if first_err.is_none() {
+                next()
+            } else {
+                Ok(None)
+            };
             let item = match item {
                 Ok(i) => i,
                 Err(e) => {
@@ -244,9 +311,18 @@ impl Conn {
 
     /// Fetch objects in order; `each` gets every one (checked against its
     /// hash). A missing object is an error.
-    pub fn get_all(&mut self, hashes: &[Hash], each: &mut dyn FnMut(Hash, Vec<u8>) -> io::Result<()>) -> io::Result<()> {
+    pub fn get_all(
+        &mut self,
+        hashes: &[Hash],
+        each: &mut dyn FnMut(Hash, Vec<u8>) -> io::Result<()>,
+    ) -> io::Result<()> {
         for part in hashes.chunks(64) {
-            self.send(&Request::Get { hashes: part.to_vec() }, &[])?;
+            self.send(
+                &Request::Get {
+                    hashes: part.to_vec(),
+                },
+                &[],
+            )?;
             let mut first_err = None;
             loop {
                 let (r, data) = self.recv()?;
@@ -256,7 +332,10 @@ impl Conn {
                             continue;
                         }
                         if Hash::of(&data) != hash {
-                            first_err = Some(io::Error::new(io::ErrorKind::InvalidData, format!("object {} arrived damaged", hash.short())));
+                            first_err = Some(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                format!("object {} arrived damaged", hash.short()),
+                            ));
                             continue;
                         }
                         if let Err(e) = each(hash, data) {
@@ -265,7 +344,10 @@ impl Conn {
                     }
                     Response::Missing { hash } => {
                         if first_err.is_none() {
-                            first_err = Some(io::Error::other(format!("the server lacks object {}", hash.short())));
+                            first_err = Some(io::Error::other(format!(
+                                "the server lacks object {}",
+                                hash.short()
+                            )));
                         }
                     }
                     Response::Done => break,
@@ -316,34 +398,87 @@ impl Conn {
         }
     }
 
-    pub fn keep(&mut self, project: &str, base: Option<Hash>, host: &str, manifest: &[u8]) -> io::Result<Hash> {
-        match self.call(&Request::Keep { project: project.into(), base, host: host.into() }, manifest)? {
+    pub fn keep(
+        &mut self,
+        project: &str,
+        base: Option<Hash>,
+        host: &str,
+        manifest: &[u8],
+    ) -> io::Result<Hash> {
+        match self.call(
+            &Request::Keep {
+                project: project.into(),
+                base,
+                host: host.into(),
+            },
+            manifest,
+        )? {
             Response::Committed { version, .. } => Ok(version),
             o => Err(unexpected(o)),
         }
     }
 
     pub fn settle(&mut self, project: &str, host: &str) -> io::Result<()> {
-        self.call(&Request::Settle { project: project.into(), host: host.into() }, &[]).map(|_| ())
+        self.call(
+            &Request::Settle {
+                project: project.into(),
+                host: host.into(),
+            },
+            &[],
+        )
+        .map(|_| ())
     }
 
-    pub fn trash(&mut self, project: &str, expected: Option<Hash>, host: &str) -> io::Result<Result<(), (Option<Hash>, bool)>> {
-        match self.call(&Request::Trash { project: project.into(), expected, host: host.into() }, &[])? {
+    pub fn trash(
+        &mut self,
+        project: &str,
+        expected: Option<Hash>,
+        host: &str,
+    ) -> io::Result<Result<(), (Option<Hash>, bool)>> {
+        match self.call(
+            &Request::Trash {
+                project: project.into(),
+                expected,
+                host: host.into(),
+            },
+            &[],
+        )? {
             Response::Committed { .. } => Ok(Ok(())),
             Response::Moved { head, trashed } => Ok(Err((head, trashed))),
             o => Err(unexpected(o)),
         }
     }
 
-    pub fn lock(&mut self, project: &str, host: &str, app: &str, ttl: i64) -> io::Result<(Lock, Option<Lock>)> {
-        match self.call(&Request::Lock { project: project.into(), host: host.into(), app: app.into(), ttl }, &[])? {
+    pub fn lock(
+        &mut self,
+        project: &str,
+        host: &str,
+        app: &str,
+        ttl: i64,
+    ) -> io::Result<(Lock, Option<Lock>)> {
+        match self.call(
+            &Request::Lock {
+                project: project.into(),
+                host: host.into(),
+                app: app.into(),
+                ttl,
+            },
+            &[],
+        )? {
             Response::Locked { lock, previous } => Ok((lock, previous)),
             o => Err(unexpected(o)),
         }
     }
 
     pub fn unlock(&mut self, project: &str, host: &str) -> io::Result<()> {
-        self.call(&Request::Unlock { project: project.into(), host: host.into() }, &[]).map(|_| ())
+        self.call(
+            &Request::Unlock {
+                project: project.into(),
+                host: host.into(),
+            },
+            &[],
+        )
+        .map(|_| ())
     }
 
     pub fn du(&mut self) -> io::Result<DuInfo> {
@@ -394,7 +529,10 @@ impl Drop for Conn {
         let _ = self.w.flush();
         if let Some(mut c) = self.child.take() {
             // Closing stdin ends the server; reap without waiting forever.
-            drop(std::mem::replace(&mut self.w, BufWriter::new(Box::new(io::sink()))));
+            drop(std::mem::replace(
+                &mut self.w,
+                BufWriter::new(Box::new(io::sink())),
+            ));
             for _ in 0..50 {
                 if let Ok(Some(_)) = c.try_wait() {
                     return;

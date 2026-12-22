@@ -1,0 +1,9 @@
+# What NIRUX stages for niruvault as an app of a program generation (nirux
+# docs/design/gui-generations.md). Each source is a release asset listed in
+# SHA256SUMS.
+bin niruvault
+desktop niruvault.desktop
+icon niruvault.svg
+# Starts the agent with the session (an XDG autostart entry) and replaces a
+# running one after an update: app_post_niruvault in nirux src/53-apps.sh.
+post niruvault

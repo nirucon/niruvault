@@ -87,10 +87,26 @@ impl Default for Config {
                 command: DEFAULT_COMMAND.into(),
             }],
             roots: vec![
-                Root { name: "reaper".into(), path: "~/Music/Reaper-projects".into(), kind: RootKind::Reaper },
-                Root { name: "nirudaw".into(), path: "~/Music/NIRUDAW".into(), kind: RootKind::Nirudaw },
-                Root { name: "drum-machines".into(), path: "~/Music/Drum-machines".into(), kind: RootKind::Library },
-                Root { name: "samples".into(), path: "~/Music/Samples".into(), kind: RootKind::Library },
+                Root {
+                    name: "reaper".into(),
+                    path: "~/Music/Reaper-projects".into(),
+                    kind: RootKind::Reaper,
+                },
+                Root {
+                    name: "nirudaw".into(),
+                    path: "~/Music/NIRUDAW".into(),
+                    kind: RootKind::Nirudaw,
+                },
+                Root {
+                    name: "drum-machines".into(),
+                    path: "~/Music/Drum-machines".into(),
+                    kind: RootKind::Library,
+                },
+                Root {
+                    name: "samples".into(),
+                    path: "~/Music/Samples".into(),
+                    kind: RootKind::Library,
+                },
             ],
             quiet_seconds: 20,
             sync_rpp_bak: false,
@@ -123,7 +139,8 @@ impl Config {
     pub fn load_from(p: &Path) -> Result<Config, String> {
         match std::fs::read_to_string(p) {
             Ok(text) => {
-                let c: Config = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+                let c: Config =
+                    toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
                 c.check()?;
                 Ok(c)
             }
@@ -136,7 +153,10 @@ impl Config {
         let mut names = std::collections::HashSet::new();
         for r in &self.roots {
             if r.name.is_empty() || r.name.contains('/') || !names.insert(&r.name) {
-                return Err(format!("root name {:?} must be unique, without '/'", r.name));
+                return Err(format!(
+                    "root name {:?} must be unique, without '/'",
+                    r.name
+                ));
             }
         }
         if self.enabled && self.server().is_none() {
@@ -161,7 +181,13 @@ impl Config {
         self.servers
             .iter()
             .find(|s| s.name == self.server)
-            .or_else(|| if self.server.is_empty() { self.servers.first() } else { None })
+            .or_else(|| {
+                if self.server.is_empty() {
+                    self.servers.first()
+                } else {
+                    None
+                }
+            })
     }
 
     pub fn host(&self) -> String {

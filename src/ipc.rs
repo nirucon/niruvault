@@ -37,14 +37,23 @@ pub fn request(req: &Value, timeout: Duration) -> io::Result<Value> {
     let mut answer = String::new();
     r.read_line(&mut answer).map_err(|e| {
         if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut {
-            io::Error::new(io::ErrorKind::TimedOut, "the agent is busy (still working on it)")
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the agent is busy (still working on it)",
+            )
         } else {
             e
         }
     })?;
-    let v: Value = serde_json::from_str(answer.trim()).map_err(|e| io::Error::other(format!("agent: {e}")))?;
+    let v: Value =
+        serde_json::from_str(answer.trim()).map_err(|e| io::Error::other(format!("agent: {e}")))?;
     if v.get("ok").and_then(Value::as_bool) == Some(false) {
-        return Err(io::Error::other(v.get("error").and_then(Value::as_str).unwrap_or("failed").to_string()));
+        return Err(io::Error::other(
+            v.get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("failed")
+                .to_string(),
+        ));
     }
     Ok(v)
 }
@@ -79,7 +88,8 @@ impl Feed {
             first.push(b[0]);
         }
         let v: Value = serde_json::from_slice(&first).map_err(io::Error::other)?;
-        let view = serde_json::from_value(v.get("state").cloned().unwrap_or(Value::Null)).map_err(io::Error::other)?;
+        let view = serde_json::from_value(v.get("state").cloned().unwrap_or(Value::Null))
+            .map_err(io::Error::other)?;
         s.set_nonblocking(true)?;
         Ok((Feed { s, buf: Vec::new() }, view))
     }

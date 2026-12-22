@@ -61,7 +61,10 @@ impl Store {
             Err(_) => {
                 let has_other = fs::read_dir(root)?.flatten().any(|e| {
                     let n = e.file_name();
-                    !matches!(n.to_str(), Some("objects" | "projects" | "tmp" | "lock" | "VAULT"))
+                    !matches!(
+                        n.to_str(),
+                        Some("objects" | "projects" | "tmp" | "lock" | "VAULT")
+                    )
                 });
                 if has_other {
                     return Err(io::Error::other(format!(
@@ -75,7 +78,9 @@ impl Store {
         for d in ["objects", "projects", "tmp"] {
             fs::create_dir_all(root.join(d))?;
         }
-        Ok(Store { root: root.to_path_buf() })
+        Ok(Store {
+            root: root.to_path_buf(),
+        })
     }
 
     pub fn lock(&self) -> io::Result<Guard> {
@@ -103,7 +108,10 @@ impl Store {
     /// Store one object after checking its hash. Already there: nothing to do.
     pub fn put(&self, h: &Hash, data: &[u8]) -> io::Result<()> {
         if Hash::of(data) != *h {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("object {} does not match its hash", h.short())));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("object {} does not match its hash", h.short()),
+            ));
         }
         let path = self.obj_path(h);
         if path.exists() {
@@ -114,7 +122,10 @@ impl Store {
             fs::create_dir_all(dir)?;
             fsync_dir(&self.root.join("objects"))?;
         }
-        let tmp = self.root.join("tmp").join(format!("{}.{}", h.hex(), std::process::id()));
+        let tmp = self
+            .root
+            .join("tmp")
+            .join(format!("{}.{}", h.hex(), std::process::id()));
         {
             let mut f = File::create(&tmp)?;
             f.write_all(data)?;
@@ -127,7 +138,10 @@ impl Store {
     pub fn get(&self, h: &Hash) -> io::Result<Vec<u8>> {
         let data = fs::read(self.obj_path(h))?;
         if Hash::of(&data) != *h {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("object {} is damaged on the server", h.short())));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("object {} is damaged on the server", h.short()),
+            ));
         }
         Ok(data)
     }
@@ -154,7 +168,11 @@ impl Store {
             fsync_dir(&self.root.join("projects"))?;
         }
         let path = dir.join("log");
-        let mut f = OpenOptions::new().create(true).read(true).append(true).open(&path)?;
+        let mut f = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(&path)?;
         // Cut a torn last line (a crash mid-append).
         let len = f.metadata()?.len();
         if len > 0 {
@@ -217,11 +235,16 @@ impl Store {
             return Err(io::Error::other("manifest is not in canonical form"));
         }
         if m.project != project {
-            return Err(io::Error::other(format!("manifest is for {:?}, not {project:?}", m.project)));
+            return Err(io::Error::other(format!(
+                "manifest is for {:?}, not {project:?}",
+                m.project
+            )));
         }
         let missing = m.all_chunks().iter().filter(|c| !self.has(c)).count();
         if missing > 0 {
-            return Err(io::Error::other(format!("missing {missing} chunks: upload them first")));
+            return Err(io::Error::other(format!(
+                "missing {missing} chunks: upload them first"
+            )));
         }
         Ok(m)
     }
@@ -268,7 +291,13 @@ impl Store {
     }
 
     /// Keep a version beside the head (a conflict of `host`).
-    pub fn keep(&self, project: &str, base: Option<Hash>, host: &str, data: &[u8]) -> io::Result<(u64, Hash)> {
+    pub fn keep(
+        &self,
+        project: &str,
+        base: Option<Hash>,
+        host: &str,
+        data: &[u8],
+    ) -> io::Result<(u64, Hash)> {
         let m = self.check_manifest(project, data)?;
         let id = Hash::of(data);
         let _g = self.lock()?;
@@ -293,22 +322,40 @@ impl Store {
         let _g = self.lock()?;
         self.append(
             project,
-            LogEntry { kind: "settle".into(), host: host.into(), settles: Some(host.into()), ..LogEntry::default() },
+            LogEntry {
+                kind: "settle".into(),
+                host: host.into(),
+                settles: Some(host.into()),
+                ..LogEntry::default()
+            },
         )
     }
 
-    pub fn trash(&self, project: &str, expected: Option<Hash>, host: &str) -> io::Result<CommitResult> {
+    pub fn trash(
+        &self,
+        project: &str,
+        expected: Option<Hash>,
+        host: &str,
+    ) -> io::Result<CommitResult> {
         let _g = self.lock()?;
         let head = head_from_log(project, &self.read_log(project));
         if head.head != expected || head.head.is_none() {
             return Ok(CommitResult::Moved(head.head, head.trashed));
         }
         if head.trashed {
-            return Ok(CommitResult::Done(head.seq, head.head.unwrap_or(Hash([0; 32]))));
+            return Ok(CommitResult::Done(
+                head.seq,
+                head.head.unwrap_or(Hash([0; 32])),
+            ));
         }
         let seq = self.append(
             project,
-            LogEntry { kind: "trash".into(), v: head.head, host: host.into(), ..LogEntry::default() },
+            LogEntry {
+                kind: "trash".into(),
+                v: head.head,
+                host: host.into(),
+                ..LogEntry::default()
+            },
         )?;
         let _ = fs::remove_file(self.pdir(project).join("lock"));
         Ok(CommitResult::Done(seq, head.head.unwrap_or(Hash([0; 32]))))
@@ -322,7 +369,13 @@ impl Store {
 
     /// Set the soft lock (the latest opener holds it); returns the lock
     /// another host held before, if any.
-    pub fn set_lock(&self, project: &str, host: &str, app: &str, ttl: i64) -> io::Result<(Lock, Option<Lock>)> {
+    pub fn set_lock(
+        &self,
+        project: &str,
+        host: &str,
+        app: &str,
+        ttl: i64,
+    ) -> io::Result<(Lock, Option<Lock>)> {
         let _g = self.lock()?;
         let dir = self.pdir(project);
         if !dir.join("log").exists() {
@@ -334,8 +387,16 @@ impl Store {
             Some(p) if p.host == host && p.app == app => p.since,
             _ => t,
         };
-        let l = Lock { host: host.into(), app: app.into(), since, expires: t + ttl.clamp(60, 7 * 86400) };
-        write_atomic(&dir.join("lock"), &serde_json::to_vec(&l).map_err(io::Error::other)?)?;
+        let l = Lock {
+            host: host.into(),
+            app: app.into(),
+            since,
+            expires: t + ttl.clamp(60, 7 * 86400),
+        };
+        write_atomic(
+            &dir.join("lock"),
+            &serde_json::to_vec(&l).map_err(io::Error::other)?,
+        )?;
         Ok((l, prev.filter(|p| p.host != host)))
     }
 
@@ -362,8 +423,11 @@ impl Store {
         for p in self.projects() {
             let log = self.read_log(&p);
             let head = head_from_log(&p, &log);
-            let protect: HashSet<Hash> =
-                head.head.into_iter().chain(head.conflicts.iter().map(|c| c.v)).collect();
+            let protect: HashSet<Hash> = head
+                .head
+                .into_iter()
+                .chain(head.conflicts.iter().map(|c| c.v))
+                .collect();
             let mut buckets: HashSet<(u8, i64)> = HashSet::new();
             let mut keep_line = vec![true; log.len()];
             // Newest first, so each bucket keeps its newest version.
@@ -415,7 +479,10 @@ impl Store {
                             }
                         } else {
                             // A version we cannot read: be safe, collect nothing.
-                            return Err(io::Error::other(format!("version {} unreadable; nothing collected", v.short())));
+                            return Err(io::Error::other(format!(
+                                "version {} unreadable; nothing collected",
+                                v.short()
+                            )));
                         }
                     }
                 }
@@ -424,15 +491,23 @@ impl Store {
         let t = now();
         let (mut n, mut bytes) = (0u64, 0u64);
         let old = |m: &fs::Metadata| {
-            let mt = m.modified().ok().and_then(|x| x.duration_since(std::time::UNIX_EPOCH).ok());
-            mt.map(|d| t - d.as_secs() as i64 > GC_GRACE).unwrap_or(false)
+            let mt = m
+                .modified()
+                .ok()
+                .and_then(|x| x.duration_since(std::time::UNIX_EPOCH).ok());
+            mt.map(|d| t - d.as_secs() as i64 > GC_GRACE)
+                .unwrap_or(false)
         };
         for fan in fs::read_dir(self.root.join("objects"))?.flatten() {
-            let Ok(rd) = fs::read_dir(fan.path()) else { continue };
+            let Ok(rd) = fs::read_dir(fan.path()) else {
+                continue;
+            };
             let prefix = fan.file_name().to_string_lossy().to_string();
             for o in rd.flatten() {
                 let name = format!("{prefix}{}", o.file_name().to_string_lossy());
-                let Some(h) = Hash::parse(&name) else { continue };
+                let Some(h) = Hash::parse(&name) else {
+                    continue;
+                };
                 if live.contains(&h) {
                     continue;
                 }
@@ -470,7 +545,11 @@ impl Store {
         }
         for p in self.projects() {
             info.projects += 1;
-            info.versions += self.read_log(&p).iter().filter(|e| has_version(&e.kind)).count() as u64;
+            info.versions += self
+                .read_log(&p)
+                .iter()
+                .filter(|e| has_version(&e.kind))
+                .count() as u64;
         }
         let (free, total) = crate::util::disk_space(&self.root);
         info.free = free;
@@ -480,13 +559,20 @@ impl Store {
 }
 
 pub fn read_log_file(path: &Path) -> Vec<LogEntry> {
-    let Ok(text) = fs::read_to_string(path) else { return Vec::new() };
-    text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
 }
 
 /// The head, trash state and open conflicts of a project from its log.
 pub fn head_from_log(project: &str, log: &[LogEntry]) -> Head {
-    let mut h = Head { project: project.into(), ..Head::default() };
+    let mut h = Head {
+        project: project.into(),
+        ..Head::default()
+    };
     let mut conflicts: BTreeMap<String, Conflict> = BTreeMap::new();
     for e in log {
         h.seq = e.seq;
@@ -502,7 +588,15 @@ pub fn head_from_log(project: &str, log: &[LogEntry]) -> Head {
             h.time = e.time;
         } else if e.kind == "keep" {
             if let Some(v) = e.v {
-                conflicts.insert(e.host.clone(), Conflict { host: e.host.clone(), v, base: e.parent, time: e.time });
+                conflicts.insert(
+                    e.host.clone(),
+                    Conflict {
+                        host: e.host.clone(),
+                        v,
+                        base: e.parent,
+                        time: e.time,
+                    },
+                );
             }
         }
         if let Some(s) = &e.settles {
@@ -539,14 +633,24 @@ mod tests {
         let d = tmp();
         let s = Store::open(&d).unwrap();
         let a = man("reaper/A", &[("a.RPP", b"one")], &s);
-        let CommitResult::Done(1, v1) = s.commit("reaper/A", None, "commit", "othala", "", None, &a).unwrap() else {
+        let CommitResult::Done(1, v1) = s
+            .commit("reaper/A", None, "commit", "othala", "", None, &a)
+            .unwrap()
+        else {
             panic!()
         };
         let b = man("reaper/A", &[("a.RPP", b"two")], &s);
         let c = man("reaper/A", &[("a.RPP", b"three")], &s);
-        assert!(matches!(s.commit("reaper/A", Some(v1), "commit", "void3", "", None, &b).unwrap(), CommitResult::Done(2, _)));
+        assert!(matches!(
+            s.commit("reaper/A", Some(v1), "commit", "void3", "", None, &b)
+                .unwrap(),
+            CommitResult::Done(2, _)
+        ));
         // The second push was built on v1 too: refused.
-        match s.commit("reaper/A", Some(v1), "commit", "niruxwork", "", None, &c).unwrap() {
+        match s
+            .commit("reaper/A", Some(v1), "commit", "niruxwork", "", None, &c)
+            .unwrap()
+        {
             CommitResult::Moved(Some(h), false) => assert_eq!(h, Hash::of(&b)),
             _ => panic!("must be refused"),
         }
@@ -558,8 +662,15 @@ mod tests {
     fn a_commit_with_missing_chunks_or_a_wrong_object_is_refused() {
         let d = tmp();
         let s = Store::open(&d).unwrap();
-        let m = Manifest::new("p", "h", 0, vec![Entry::file("x", 3, 0, false, Hash::of(b"abc"), vec![])]);
-        assert!(s.commit("p", None, "commit", "h", "", None, &m.to_bytes()).is_err());
+        let m = Manifest::new(
+            "p",
+            "h",
+            0,
+            vec![Entry::file("x", 3, 0, false, Hash::of(b"abc"), vec![])],
+        );
+        assert!(s
+            .commit("p", None, "commit", "h", "", None, &m.to_bytes())
+            .is_err());
         assert!(s.put(&Hash::of(b"abc"), b"abd").is_err());
         assert!(s.read_log("p").is_empty());
         let _ = fs::remove_dir_all(d);
@@ -577,7 +688,8 @@ mod tests {
         assert_eq!(s.read_log("p").len(), 1);
         let b = man("p", &[("f", b"2")], &s);
         assert!(matches!(
-            s.commit("p", Some(Hash::of(&a)), "commit", "h", "", None, &b).unwrap(),
+            s.commit("p", Some(Hash::of(&a)), "commit", "h", "", None, &b)
+                .unwrap(),
             CommitResult::Done(2, _)
         ));
         assert_eq!(s.read_log("p").len(), 2);
@@ -590,7 +702,8 @@ mod tests {
         let s = Store::open(&d).unwrap();
         let a = man("p", &[("f", b"1")], &s);
         let va = Hash::of(&a);
-        s.commit("p", None, "commit", "othala", "", None, &a).unwrap();
+        s.commit("p", None, "commit", "othala", "", None, &a)
+            .unwrap();
         let k = man("p", &[("f", b"mine")], &s);
         s.keep("p", Some(va), "void3", &k).unwrap();
         assert_eq!(s.head("p").conflicts.len(), 1);
@@ -603,12 +716,19 @@ mod tests {
         assert_eq!(l.host, "void3");
         s.unlock("p", "othala").unwrap();
         assert_eq!(s.head("p").lock.unwrap().host, "void3");
-        assert!(matches!(s.trash("p", Some(va), "void3").unwrap(), CommitResult::Done(..)));
+        assert!(matches!(
+            s.trash("p", Some(va), "void3").unwrap(),
+            CommitResult::Done(..)
+        ));
         let h = s.head("p");
         assert!(h.trashed && h.head == Some(va) && h.lock.is_none());
         // Reviving: a commit on the trashed head.
         let b = man("p", &[("f", b"2")], &s);
-        assert!(matches!(s.commit("p", Some(va), "commit", "othala", "", None, &b).unwrap(), CommitResult::Done(..)));
+        assert!(matches!(
+            s.commit("p", Some(va), "commit", "othala", "", None, &b)
+                .unwrap(),
+            CommitResult::Done(..)
+        ));
         assert!(!s.head("p").trashed);
         let _ = fs::remove_dir_all(d);
     }
@@ -620,7 +740,11 @@ mod tests {
         let mut prev = None;
         for i in 0..5u8 {
             let m = man("p", &[("f", &[i])], &s);
-            let CommitResult::Done(_, v) = s.commit("p", prev, "commit", "h", "", None, &m).unwrap() else { panic!() };
+            let CommitResult::Done(_, v) =
+                s.commit("p", prev, "commit", "h", "", None, &m).unwrap()
+            else {
+                panic!()
+            };
             prev = Some(v);
         }
         // Age the first four: two of them on one old day, two in one old week.
@@ -633,7 +757,10 @@ mod tests {
         log[1].time = week + 10;
         log[2].time = day;
         log[3].time = day + 5;
-        let text: String = log.iter().map(|e| serde_json::to_string(e).unwrap() + "\n").collect();
+        let text: String = log
+            .iter()
+            .map(|e| serde_json::to_string(e).unwrap() + "\n")
+            .collect();
         fs::write(&logp, text).unwrap();
         let (pruned, kept) = s.prune(false).unwrap();
         assert_eq!((pruned, kept), (2, 3));

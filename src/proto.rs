@@ -21,7 +21,9 @@ pub fn write_frame<W: Write, T: Serialize>(w: &mut W, header: &T, data: &[u8]) -
 }
 
 /// One frame, or None at a clean end of the stream.
-pub fn read_frame<R: Read, T: for<'de> Deserialize<'de>>(r: &mut R) -> io::Result<Option<(T, Vec<u8>)>> {
+pub fn read_frame<R: Read, T: for<'de> Deserialize<'de>>(
+    r: &mut R,
+) -> io::Result<Option<(T, Vec<u8>)>> {
     let mut len = [0u8; 4];
     match r.read_exact(&mut len) {
         Ok(()) => {}
@@ -30,7 +32,10 @@ pub fn read_frame<R: Read, T: for<'de> Deserialize<'de>>(r: &mut R) -> io::Resul
     }
     let n = u32::from_le_bytes(len) as usize;
     if n > MAX_HEADER {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "frame header too large"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame header too large",
+        ));
     }
     let mut h = vec![0u8; n];
     r.read_exact(&mut h)?;
@@ -38,7 +43,10 @@ pub fn read_frame<R: Read, T: for<'de> Deserialize<'de>>(r: &mut R) -> io::Resul
     r.read_exact(&mut dl)?;
     let d = u64::from_le_bytes(dl);
     if d > MAX_DATA {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "frame data too large"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame data too large",
+        ));
     }
     let mut data = vec![0u8; d as usize];
     r.read_exact(&mut data)?;
@@ -50,17 +58,29 @@ pub fn read_frame<R: Read, T: for<'de> Deserialize<'de>>(r: &mut R) -> io::Resul
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub enum Request {
-    Hello { protocol: u32, host: String, version: String },
+    Hello {
+        protocol: u32,
+        host: String,
+        version: String,
+    },
     /// Every project with its head.
     Heads,
-    Log { project: String },
+    Log {
+        project: String,
+    },
     /// Objects (chunks or manifests); answered with one `Object` frame per
     /// hash, then `Done`.
-    Get { hashes: Vec<Hash> },
+    Get {
+        hashes: Vec<Hash>,
+    },
     /// Which of these the server lacks.
-    Have { hashes: Vec<Hash> },
+    Have {
+        hashes: Vec<Hash>,
+    },
     /// One object; the data is the content.
-    Put { hash: Hash },
+    Put {
+        hash: Hash,
+    },
     /// A new version; the data is the manifest. `expected` is the head it
     /// was built on (None: the project must not exist or be trashed).
     Commit {
@@ -75,17 +95,40 @@ pub enum Request {
         settles: Option<String>,
     },
     /// Keep this version beside the head (a conflict), data = manifest.
-    Keep { project: String, base: Option<Hash>, host: String },
+    Keep {
+        project: String,
+        base: Option<Hash>,
+        host: String,
+    },
     /// The conflict of `host` is settled without a new head.
-    Settle { project: String, host: String },
-    Lock { project: String, host: String, app: String, ttl: i64 },
-    Unlock { project: String, host: String },
+    Settle {
+        project: String,
+        host: String,
+    },
+    Lock {
+        project: String,
+        host: String,
+        app: String,
+        ttl: i64,
+    },
+    Unlock {
+        project: String,
+        host: String,
+    },
     /// Into the server's trash, if the head is still `expected`.
-    Trash { project: String, expected: Option<Hash>, host: String },
+    Trash {
+        project: String,
+        expected: Option<Hash>,
+        host: String,
+    },
     /// Heads now, then an `Event` frame whenever a project changes.
     Watch,
-    Prune { dry: bool },
-    Gc { dry: bool },
+    Prune {
+        dry: bool,
+    },
+    Gc {
+        dry: bool,
+    },
     Du,
     Bye,
 }
@@ -163,23 +206,59 @@ pub struct DuInfo {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "r", rename_all = "kebab-case")]
 pub enum Response {
-    Hello { protocol: u32, version: String, host: String, time: i64 },
+    Hello {
+        protocol: u32,
+        version: String,
+        host: String,
+        time: i64,
+    },
     Ok,
-    Err { msg: String },
-    Heads { projects: Vec<Head> },
-    Log { entries: Vec<LogEntry> },
-    Object { hash: Hash },
-    Missing { hash: Hash },
+    Err {
+        msg: String,
+    },
+    Heads {
+        projects: Vec<Head>,
+    },
+    Log {
+        entries: Vec<LogEntry>,
+    },
+    Object {
+        hash: Hash,
+    },
+    Missing {
+        hash: Hash,
+    },
     Done,
-    Lacking { hashes: Vec<Hash> },
-    Committed { seq: u64, version: Hash },
+    Lacking {
+        hashes: Vec<Hash>,
+    },
+    Committed {
+        seq: u64,
+        version: Hash,
+    },
     /// The head moved on (or the project is trashed/absent).
-    Moved { head: Option<Hash>, trashed: bool },
-    Locked { lock: Lock, previous: Option<Lock> },
-    Event { head: Head },
-    Pruned { versions: u64, kept: u64 },
-    Collected { objects: u64, bytes: u64 },
-    Du { info: DuInfo },
+    Moved {
+        head: Option<Hash>,
+        trashed: bool,
+    },
+    Locked {
+        lock: Lock,
+        previous: Option<Lock>,
+    },
+    Event {
+        head: Head,
+    },
+    Pruned {
+        versions: u64,
+        kept: u64,
+    },
+    Collected {
+        objects: u64,
+        bytes: u64,
+    },
+    Du {
+        info: DuInfo,
+    },
 }
 
 #[cfg(test)]
@@ -189,11 +268,23 @@ mod tests {
     #[test]
     fn frames_round_trip_and_end_cleanly() {
         let mut buf = Vec::new();
-        write_frame(&mut buf, &Request::Put { hash: Hash::of(b"x") }, b"x").unwrap();
+        write_frame(
+            &mut buf,
+            &Request::Put {
+                hash: Hash::of(b"x"),
+            },
+            b"x",
+        )
+        .unwrap();
         write_frame(&mut buf, &Request::Heads, &[]).unwrap();
         let mut r = &buf[..];
         let (a, d): (Request, Vec<u8>) = read_frame(&mut r).unwrap().unwrap();
-        assert_eq!(a, Request::Put { hash: Hash::of(b"x") });
+        assert_eq!(
+            a,
+            Request::Put {
+                hash: Hash::of(b"x")
+            }
+        );
         assert_eq!(d, b"x");
         let (b, _): (Request, Vec<u8>) = read_frame(&mut r).unwrap().unwrap();
         assert_eq!(b, Request::Heads);

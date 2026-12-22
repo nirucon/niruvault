@@ -77,14 +77,23 @@ pub fn hash_file(path: &Path) -> io::Result<(Hash, Vec<Hash>, u64)> {
 
 /// Read `dir` as project `project`. `quiet_ns`: a file written less than
 /// this long ago counts as busy.
-pub fn scan(dir: &Path, project: &str, host: &str, rules: &Rules, cache: &mut Cache, quiet_ns: i64) -> io::Result<Scan> {
+pub fn scan(
+    dir: &Path,
+    project: &str,
+    host: &str,
+    rules: &Rules,
+    cache: &mut Cache,
+    quiet_ns: i64,
+) -> io::Result<Scan> {
     let mut rules = rules.clone();
     rules.add_file(dir);
     let mut s = Scan::default();
     let mut files = Vec::new();
     let mut seen: HashMap<String, Cached> = HashMap::new();
     let now = now_nanos();
-    walk(dir, "", &rules, cache, &mut seen, &mut files, &mut s, now, quiet_ns)?;
+    walk(
+        dir, "", &rules, cache, &mut seen, &mut files, &mut s, now, quiet_ns,
+    )?;
     cache.files = seen;
     s.manifest = Manifest::new(project, host, crate::util::now(), files);
     Ok(s)
@@ -115,12 +124,17 @@ fn walk(
     names.sort_by_key(|e| e.file_name());
     for e in names {
         let Some(name) = e.file_name().to_str().map(|s| s.to_string()) else {
-            s.skipped.push(format!("{rel}/{}", e.file_name().to_string_lossy()));
+            s.skipped
+                .push(format!("{rel}/{}", e.file_name().to_string_lossy()));
             any = true;
             continue;
         };
         let path = e.path();
-        let r = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        let r = if rel.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel}/{name}")
+        };
         let Ok(md) = fs::symlink_metadata(&path) else {
             continue;
         };
@@ -152,7 +166,9 @@ fn walk(
             if now - mtime.max(ctime) < quiet_ns {
                 s.busy.push(r.clone());
             }
-            let hit = cache.files.get(&r).filter(|c| c.size == md.len() && c.mtime == mtime && c.ctime == ctime && c.ino == md.ino());
+            let hit = cache.files.get(&r).filter(|c| {
+                c.size == md.len() && c.mtime == mtime && c.ctime == ctime && c.ino == md.ino()
+            });
             let c = match hit {
                 Some(c) => c.clone(),
                 None => match hash_file(&path) {
@@ -162,12 +178,23 @@ fn walk(
                         // Changed while it was read: not settled.
                         let after = fs::symlink_metadata(&path).ok();
                         let stable = after
-                            .map(|a| a.len() == size && nanos(a.mtime(), a.mtime_nsec()) == mtime && a.ino() == md.ino())
+                            .map(|a| {
+                                a.len() == size
+                                    && nanos(a.mtime(), a.mtime_nsec()) == mtime
+                                    && a.ino() == md.ino()
+                            })
                             .unwrap_or(false);
                         if !stable {
                             s.busy.push(r.clone());
                         }
-                        Cached { size, mtime, ctime, ino: md.ino(), hash, chunks }
+                        Cached {
+                            size,
+                            mtime,
+                            ctime,
+                            ino: md.ino(),
+                            hash,
+                            chunks,
+                        }
                     }
                     Err(_) => {
                         s.skipped.push(r);
@@ -175,7 +202,14 @@ fn walk(
                     }
                 },
             };
-            out.push(Entry::file(&r, c.size, mtime, exec, c.hash, c.chunks.clone()));
+            out.push(Entry::file(
+                &r,
+                c.size,
+                mtime,
+                exec,
+                c.hash,
+                c.chunks.clone(),
+            ));
             seen.insert(r, c);
         }
         // Sockets, pipes and devices are left out silently.
@@ -187,7 +221,9 @@ fn walk(
 fn collect_ignored(dir: &Path, rel: &str, out: &mut Vec<String>) {
     if let Ok(rd) = fs::read_dir(dir) {
         for e in rd.flatten() {
-            let Some(name) = e.file_name().to_str().map(|s| s.to_string()) else { continue };
+            let Some(name) = e.file_name().to_str().map(|s| s.to_string()) else {
+                continue;
+            };
             let r = format!("{rel}/{name}");
             match e.file_type() {
                 Ok(t) if t.is_dir() => collect_ignored(&e.path(), &r, out),
@@ -217,14 +253,25 @@ mod tests {
         let mut cache = Cache::default();
         let s = scan(&p, "reaper/TFO 2027", "othala", &rules, &mut cache, 0).unwrap();
         let names: Vec<&str> = s.manifest.files.iter().map(|e| e.path.as_str()).collect();
-        assert_eq!(names, vec!["Media/Åkerö/take 1.wav", "TFO 2027.RPP", "empty", "link"]);
+        assert_eq!(
+            names,
+            vec!["Media/Åkerö/take 1.wav", "TFO 2027.RPP", "empty", "link"]
+        );
         assert_eq!(s.hashed, 2);
         assert_eq!(s.ignored.len(), 2);
         let again = scan(&p, "reaper/TFO 2027", "othala", &rules, &mut cache, 0).unwrap();
         assert_eq!(again.hashed, 0);
         assert!(again.manifest.same_content(&s.manifest));
         // A file written just now is busy for a quiet period.
-        let busy = scan(&p, "reaper/TFO 2027", "othala", &rules, &mut cache, 60_000_000_000).unwrap();
+        let busy = scan(
+            &p,
+            "reaper/TFO 2027",
+            "othala",
+            &rules,
+            &mut cache,
+            60_000_000_000,
+        )
+        .unwrap();
         assert_eq!(busy.busy.len(), 2);
         let _ = fs::remove_dir_all(d);
     }

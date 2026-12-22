@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NIRUVAULT
+GenericName=DAW Project Sync
+Comment=Your REAPER and NIRUDAW projects, the same on every computer, with every version kept
+Exec=niruvault gui
+Icon=niruvault
+Terminal=false
+Categories=AudioVideo;Audio;Utility;
+Keywords=sync;reaper;nirudaw;projects;versions;backup;vault;conflict;
+StartupWMClass=niruvault
