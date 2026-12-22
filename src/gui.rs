@@ -192,6 +192,10 @@ pub struct App {
     base_px: f32,
     sans: Option<Text>,
     quit: bool,
+    /// When to look for the agent again (while it is starting).
+    retry_at: Instant,
+    /// A project asked for (`--project ID`), chosen once the view has it.
+    wanted: Option<String>,
     title: String,
 }
 
@@ -263,6 +267,8 @@ impl App {
             base_px: 14.0,
             sans: nirukit::look::sans().ok(),
             quit: false,
+            retry_at: Instant::now(),
+            wanted: None,
             title: "NIRUVAULT".into(),
         };
         a.connect();
@@ -302,11 +308,39 @@ impl App {
         if first {
             self.load_log();
         }
+        self.apply_wanted();
         self.title = match &self.view {
             Some(v) if v.summary == "attention" => "NIRUVAULT (needs you)".into(),
             Some(v) if v.summary == "syncing" => "NIRUVAULT (syncing)".into(),
             _ => "NIRUVAULT".into(),
         };
+    }
+
+    /// Show the project `id` (from the bar or `--project`), now or as soon
+    /// as the agent's view has it.
+    fn want(&mut self, id: &str) {
+        self.wanted = Some(id.to_string());
+        self.apply_wanted();
+    }
+
+    fn apply_wanted(&mut self) {
+        let Some(id) = self.wanted.clone() else {
+            return;
+        };
+        if self.project(&id).is_none() {
+            return;
+        }
+        self.wanted = None;
+        self.tab = Tab::Projects;
+        self.modal = Modal::None;
+        self.filter.clear();
+        self.filtering = false;
+        if self.selected.as_deref() != Some(id.as_str()) {
+            self.selected = Some(id);
+            self.select_changed();
+        }
+        self.pane = Pane::Detail;
+        self.keep_row_visible();
     }
 
     fn project(&self, id: &str) -> Option<&ViewProject> {
@@ -691,6 +725,7 @@ impl App {
                     let _ = c.wait();
                 });
                 self.agent = Agent::Missing(Some(Instant::now() + Duration::from_secs(10)));
+                self.retry_at = Instant::now() + Duration::from_millis(300);
                 self.say("Starting the agent…", false);
             }
             Err(e) => self.say(&format!("Could not start the agent: {e}"), true),
@@ -1307,10 +1342,30 @@ impl App {
         }
     }
 
-    fn card(p: &mut P, r: Rect, title: &str, lines: &[String]) -> i32 {
+    /// A centred card with a title and paragraphs, tall enough for them
+    /// and a row of buttons (`tail` = with a button); returns where the
+    /// buttons go.
+    fn card(
+        p: &mut P,
+        body: Rect,
+        cw: i32,
+        title: &str,
+        lines: &[String],
+        tail: bool,
+    ) -> (Rect, i32) {
         let pal = p.pal;
-        p.rr(r, 12.0, pal.surface, 1.0);
         let pad = p.u(22.0);
+        let cw = cw.min(body.w);
+        let mut h = pad * 2 + p.line_h(1.2) + p.u(10.0);
+        for l in lines {
+            h +=
+                p.wrap(l, 0.95, cw - 2 * pad).len() as i32 * (p.line_h(0.95) + p.u(2.0)) + p.u(6.0);
+        }
+        if tail {
+            h += p.line_h(0.9) + p.u(22.0);
+        }
+        let r = Rect::new(body.x + (body.w - cw) / 2, body.y + p.u(40.0), cw, h);
+        p.rr(r, 12.0, pal.surface, 1.0);
         let mut y = r.y + pad;
         p.text(r.x + pad, y, title, 1.2, pal.foreground);
         y += p.line_h(1.2) + p.u(10.0);
@@ -1321,59 +1376,55 @@ impl App {
             }
             y += p.u(6.0);
         }
-        y
+        (r, y)
     }
 
     fn draw_no_agent(&self, p: &mut P, body: Rect) {
-        let cw = p.u(560.0).min(body.w);
-        let r = Rect::new(
-            body.x + (body.w - cw) / 2,
-            body.y + p.u(40.0),
-            cw,
-            p.u(230.0),
-        );
         let starting = matches!(self.agent, Agent::Missing(Some(_)));
-        let y = Self::card(
-            p,
-            r,
-            if starting { "Waiting for the agent…" } else { "The NIRUVAULT agent is not running" },
-            &[
-                "The agent is the background program that watches the project folders and talks to the vault. It starts with the session on NIRUX.".into(),
-                "Start it here, or run: niruvault agent".into(),
-            ],
-        );
-        let bw = p.button_w("Start the agent");
-        let bh = p.line_h(0.9) + p.u(16.0);
-        p.button(
-            Rect::new(r.x + p.u(22.0), y + p.u(6.0), bw, bh),
-            "Start the agent",
-            Hit::StartAgent,
-            true,
-            !starting,
-        );
+        let (title, lines): (&str, Vec<String>) = if starting {
+            (
+                "Waiting for the agent…",
+                vec!["It is starting; this takes a moment.".into()],
+            )
+        } else {
+            (
+                "The NIRUVAULT agent is not running",
+                vec![
+                    "The agent is the background program that watches the project folders and talks to the vault. On NIRUX it starts with the session.".into(),
+                    "Start it here (Enter), or run: niruvault agent".into(),
+                ],
+            )
+        };
+        let (r, y) = Self::card(p, body, p.u(560.0), title, &lines, !starting);
+        if !starting {
+            let bw = p.button_w("Start the agent");
+            let bh = p.line_h(0.9) + p.u(16.0);
+            p.button(
+                Rect::new(r.x + p.u(22.0), y + p.u(4.0), bw, bh),
+                "Start the agent",
+                Hit::StartAgent,
+                true,
+                true,
+            );
+        }
     }
 
     fn draw_off(&self, p: &mut P, body: Rect) {
-        let cw = p.u(620.0).min(body.w);
-        let r = Rect::new(
-            body.x + (body.w - cw) / 2,
-            body.y + p.u(40.0),
-            cw,
-            p.u(250.0),
-        );
-        let y = Self::card(
+        let (r, y) = Self::card(
             p,
-            r,
+            body,
+            p.u(620.0),
             "NIRUVAULT is off on this computer",
             &[
                 "Nothing is sent or fetched until it is turned on. The first sync imports what is here and never overwrites anything: a project that differs from the vault's copy becomes a conflict you choose in this window.".into(),
                 format!("Turn it on with: niruvault init --enable   (settings: {})", crate::config::path().display()),
             ],
+            true,
         );
         let bw = p.button_w("Open the settings file");
         let bh = p.line_h(0.9) + p.u(16.0);
         p.button(
-            Rect::new(r.x + p.u(22.0), y + p.u(6.0), bw, bh),
+            Rect::new(r.x + p.u(22.0), y + p.u(4.0), bw, bh),
             "Open the settings file",
             Hit::OpenConfig,
             false,
@@ -1860,7 +1911,9 @@ impl App {
             );
             return;
         }
-        p.section(r.x, r.y, &format!("COMPARE  {}", dst.title.to_uppercase()));
+        let cw = p.width("COMPARE", 0.72) + p.u(10.0);
+        p.section(r.x, r.y, "COMPARE");
+        p.text_max(r.x + cw, r.y, &dst.title, 0.72, pal.foreground, r.w - cw);
         let top = r.y + p.line_h(0.72) + p.u(8.0);
         let area = Rect::new(r.x, top, r.w, r.bottom() - top);
         self.hist_view_h = area.h;
@@ -1920,13 +1973,21 @@ impl App {
             if ry + rh < list.y || ry > list.bottom() {
                 continue;
             }
-            let col = match sign {
-                '+' => pal.success,
-                '-' => pal.error,
-                _ => pal.accent,
+            let (word, col) = match sign {
+                '+' => ("added", pal.success),
+                '-' => ("removed", pal.error),
+                _ => ("changed", pal.warning),
             };
             let ty = ry + (rh - p.line_h(0.84)) / 2;
-            p.text(list.x + p.u(4.0), ty, &sign.to_string(), 0.84, col);
+            let tag_w = p.width("removed", 0.72) + p.u(14.0);
+            let tr = Rect::new(
+                list.x,
+                ry + (rh - p.line_h(0.72) - p.u(4.0)) / 2,
+                tag_w,
+                p.line_h(0.72) + p.u(4.0),
+            );
+            p.rr(tr, 5.0, blend(pal.surface, col, 0.22), 1.0);
+            p.centred(tr, word, 0.72, pal.foreground);
             let sw = p.right(
                 list.right() - p.u(6.0),
                 ty,
@@ -1935,12 +1996,12 @@ impl App {
                 pal.muted,
             );
             p.text_max(
-                list.x + p.u(22.0),
+                list.x + tag_w + p.u(10.0),
                 ty,
                 path,
                 0.84,
                 pal.foreground,
-                list.w - sw - p.u(40.0),
+                list.w - sw - tag_w - p.u(30.0),
             );
         }
         p.cv.set_clip(saved);
@@ -2385,6 +2446,16 @@ impl App {
     }
 }
 
+impl Agent {
+    /// Self, when a retry is due at `now`.
+    fn filter_due(self, now: Instant, at: Instant) -> Agent {
+        match self {
+            Agent::Missing(Some(u)) if now >= at || now >= u => self,
+            _ => Agent::Running,
+        }
+    }
+}
+
 impl shell::App for App {
     fn paint(&mut self, f: &mut Frame) {
         let mut own = self.sans.take();
@@ -2737,7 +2808,8 @@ impl shell::App for App {
             Err(_) => {
                 self.feed = None;
                 // It may be starting again (a settings change): look for a while.
-                self.agent = Agent::Missing(Some(Instant::now() + Duration::from_secs(20)));
+                self.agent = Agent::Missing(Some(Instant::now() + Duration::from_secs(12)));
+                self.retry_at = Instant::now() + Duration::from_millis(400);
                 Redraw::Full
             }
         }
@@ -2746,11 +2818,7 @@ impl shell::App for App {
     fn next_tick(&self) -> Option<Instant> {
         let mut t: Option<Instant> = None;
         if let Agent::Missing(Some(until)) = self.agent {
-            if Instant::now() < until {
-                t = Some(Instant::now() + Duration::from_millis(400));
-            } else {
-                t = Some(Instant::now());
-            }
+            t = Some(self.retry_at.min(until));
         }
         if let Some((_, _, at)) = &self.note {
             let d = *at + NOTE_FOR;
@@ -2761,7 +2829,9 @@ impl shell::App for App {
 
     fn tick(&mut self) -> Redraw {
         let mut r = Redraw::None;
-        if let Agent::Missing(Some(until)) = self.agent {
+        let now = Instant::now();
+        if let Agent::Missing(Some(until)) = self.agent.filter_due(now, self.retry_at) {
+            self.retry_at = now + Duration::from_millis(400);
             if self.connect() {
                 self.say("Connected to the agent.", false);
                 self.load_log();
@@ -2780,6 +2850,16 @@ impl shell::App for App {
             r = Redraw::Full;
         }
         r
+    }
+
+    fn request(&mut self, what: &str) -> Redraw {
+        match what.strip_prefix("project:") {
+            Some(id) if !id.is_empty() => {
+                self.want(id);
+                Redraw::Full
+            }
+            _ => Redraw::None,
+        }
     }
 
     fn visible(&mut self, _v: bool) {}
@@ -2839,8 +2919,27 @@ fn icons(_: &Palette) -> shell::Icons {
         .collect()
 }
 
+/// `--project ID` or `--project=ID` among the arguments.
+fn project_arg(args: &[String]) -> Option<String> {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--project" {
+            return it.next().cloned().filter(|s| !s.is_empty());
+        }
+        if let Some(v) = a.strip_prefix("--project=") {
+            return Some(v.to_string()).filter(|s| !s.is_empty());
+        }
+    }
+    None
+}
+
+/// The window: `niruvault`, `niruvault gui` or `niruvault window`, with
+/// `--project ID` to open on one project (its conflict choice, if any).
+/// A window already open is raised and shown that project instead.
 pub fn run() -> i32 {
     let started = Instant::now();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let wanted = project_arg(&args);
     nirukit::app::init("niruvault");
     let (c, screen_no) = match x11rb::connect(None) {
         Ok(c) => c,
@@ -2850,7 +2949,16 @@ pub fn run() -> i32 {
         }
     };
     if std::env::var_os("NIRUVAULT_MULTI").is_none()
-        && nirukit::x::raise_running(&c, screen_no, CLAIM, shell::request_prop(), "")
+        && nirukit::x::raise_running(
+            &c,
+            screen_no,
+            CLAIM,
+            shell::request_prop(),
+            &wanted
+                .as_ref()
+                .map(|p| format!("project:{p}"))
+                .unwrap_or_default(),
+        )
     {
         return 0;
     }
@@ -2858,6 +2966,9 @@ pub fn run() -> i32 {
     let w = (sw * 72 / 100).clamp(980, 1320).min(sw.max(640)) as u16;
     let h = (sh * 78 / 100).clamp(620, 860).min(sh.max(480)) as u16;
     let mut a = App::new();
+    if let Some(p) = &wanted {
+        a.want(p);
+    }
     let opts = shell::Opts {
         title: "NIRUVAULT",
         class: "niruvault\0NIRUVAULT",
@@ -2931,6 +3042,8 @@ mod tests {
             base_px: 14.0,
             sans: None,
             quit: false,
+            retry_at: Instant::now(),
+            wanted: None,
             title: String::new(),
         };
         // No agent in unit tests: set the view without asking for logs.
@@ -2987,6 +3100,38 @@ mod tests {
         a.move_sel(-1);
         a.ask_resolve(1);
         assert_eq!(a.modal, Modal::None, "no conflict, no question");
+    }
+
+    #[test]
+    fn a_wanted_project_is_chosen_when_the_view_has_it() {
+        let mut a = app_with(vec![proj("reaper/A", "reaper", "project", "in-sync")]);
+        a.agent = Agent::Missing(None);
+        a.tab = Tab::Server;
+        a.want("reaper/B");
+        assert_eq!(a.selected.as_deref(), Some("reaper/A"), "not there yet");
+        a.set_view(View {
+            enabled: true,
+            projects: vec![
+                proj("reaper/A", "reaper", "project", "in-sync"),
+                proj("reaper/B", "reaper", "project", "conflict"),
+            ],
+            ..View::default()
+        });
+        assert_eq!(a.selected.as_deref(), Some("reaper/B"));
+        assert_eq!(
+            (a.tab, a.pane, a.wanted.clone()),
+            (Tab::Projects, Pane::Detail, None)
+        );
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            project_arg(&args(&["window", "--project", "reaper/TFO 2027"])).as_deref(),
+            Some("reaper/TFO 2027")
+        );
+        assert_eq!(
+            project_arg(&args(&["gui", "--project=x"])).as_deref(),
+            Some("x")
+        );
+        assert_eq!(project_arg(&args(&["window"])), None);
     }
 
     #[test]

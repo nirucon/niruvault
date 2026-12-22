@@ -84,10 +84,11 @@ path = "$h/Music/Samples"
 kind = "library"
 EOF
 }
+# Run as computer NAME; `exec env` so that `on ... &` gives the real PID.
 on() { # NAME CMD...
   local n=$1; shift
-  HOME=$T/$n NIRUVAULT_CONFIG=$T/$n/config NIRUVAULT_STATE=$T/$n/state \
-    NIRUVAULT_RUNTIME=$T/$n/run NIRUVAULT_HOST=$n "$@"
+  ( exec env HOME="$T/$n" NIRUVAULT_CONFIG="$T/$n/config" NIRUVAULT_STATE="$T/$n/state" \
+    NIRUVAULT_RUNTIME="$T/$n/run" NIRUVAULT_HOST="$n" "$@" )
 }
 host othala
 host niruxwork
@@ -129,7 +130,8 @@ export DISPLAY=":$N"
 for _ in $(seq 50); do xdotool getmouselocation >/dev/null 2>&1 && break; sleep 0.1; done
 
 # The agent of niruxwork, as the window's computer.
-on niruxwork "$BIN" agent >"$T/agent.log" 2>&1 &
+env HOME="$T/niruxwork" NIRUVAULT_CONFIG="$T/niruxwork/config" NIRUVAULT_STATE="$T/niruxwork/state" \
+  NIRUVAULT_RUNTIME="$T/niruxwork/run" NIRUVAULT_HOST=niruxwork "$BIN" agent >"$T/agent.log" 2>&1 &
 AGENT=$!
 PIDS+=($AGENT)
 for _ in $(seq 100); do [ -S "$T/niruxwork/run/agent.sock" ] && break; sleep 0.1; done
@@ -140,7 +142,8 @@ ln -s "$T/niruxwork" "$T/b"
 WIN=
 APP=
 start_window() {
-  on niruxwork env NIRUVAULT_RUNTIME="$T/b/run" NIRUVAULT_TIMING=1 "$BIN" gui >"$T/app.log" 2>&1 &
+  env HOME="$T/niruxwork" NIRUVAULT_CONFIG="$T/niruxwork/config" NIRUVAULT_STATE="$T/niruxwork/state" \
+    NIRUVAULT_RUNTIME="$T/b/run" NIRUVAULT_HOST=niruxwork NIRUVAULT_TIMING=1 "$BIN" gui >"$T/app.log" 2>&1 &
   APP=$!
   PIDS+=($APP)
   WIN=
@@ -159,6 +162,7 @@ shot() { import -window root "$SHOTS/$THEME-$1.png"; }
 alive() { kill -0 "$APP" 2>/dev/null || fail "the window died ($1)"; }
 
 first=1
+LAST=${THEMES##* }
 for THEME in $THEMES; do
   printf 'theme = "%s"\n' "$THEME" > "$T/cfg/niruwm/config.toml"
   start_window
@@ -177,9 +181,8 @@ for THEME in $THEMES; do
   fi
   # The conflict project and its choice.
   key Home
-  key Down Down
+  key Down
   shot 2-conflict
-  key Up
   key Return
   sleep 0.6
   shot 3-history
@@ -204,10 +207,11 @@ for THEME in $THEMES; do
   shot 9-filter
   key Escape
   alive keys
-  if [ $first = 1 ]; then
+  if [ "$THEME" = "$LAST" ]; then
     # Resolve the conflict: Take theirs, with a confirm.
+    key F1
     key Home
-    key Down Down
+    key Down
     key 2
     shot a-confirm
     key Return
@@ -217,14 +221,21 @@ for THEME in $THEMES; do
     key Return
     # The agent goes away; Enter starts it again from the window.
     kill "$AGENT"; wait "$AGENT" 2>/dev/null || :
-    sleep 21.5
-    shot c-no-agent
+    sleep 1; shot c-waiting
+    sleep 12.5
+    shot d-no-agent
     alive "agent gone"
     key Return
     for _ in $(seq 60); do [ -S "$T/b/run/agent.sock" ] && break; sleep 0.25; done
     sleep 1.5
-    shot d-agent-back
+    shot e-agent-back
     [ -n "$(own_agents)" ] || fail "Enter did not start the agent"
+  fi
+  if [ $first = 1 ]; then
+    # The bar's way in: `window --project ID` shows that project in the open window.
+    timeout 5 env NIRUVAULT_RUNTIME="$T/b/run" "$BIN" window --project "reaper/TFO 2027" || fail "window --project did not exit"
+    sleep 0.6
+    shot c-project-request
   fi
   alive end
   key q
