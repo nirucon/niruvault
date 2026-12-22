@@ -668,7 +668,9 @@ pub fn main(args: Vec<String>) -> i32 {
         // Measuring: read a folder twice (the second time from the cache),
         // nothing is written or sent.
         "scan" => {
-            let Some(dir) = p.first() else { return die("scan DIR") };
+            let Some(dir) = p.first() else {
+                return die("scan DIR");
+            };
             let rules = crate::ignore::Rules::new(false);
             let mut cache = crate::scan::Cache::default();
             for pass in ["first", "again"] {
@@ -703,13 +705,17 @@ fn enable(backup: Option<&str>) -> Result<String, String> {
     }
     let dest = backup.unwrap_or(DEFAULT_BACKUP);
     let (ssh, dir) = dest.split_once(':').ok_or("--backup wants SSH:DIR")?;
-    let home = crate::util::home();
     let music: Vec<(std::path::PathBuf, String)> = c
         .roots
         .iter()
         .map(|r| r.dir())
         .filter(|d| d.is_dir())
-        .filter_map(|d| Some((d.parent()?.to_path_buf(), d.file_name()?.to_string_lossy().to_string())))
+        .filter_map(|d| {
+            Some((
+                d.parent()?.to_path_buf(),
+                d.file_name()?.to_string_lossy().to_string(),
+            ))
+        })
         .collect();
     if !music.is_empty() {
         let base = music[0].0.clone();
@@ -737,7 +743,11 @@ fn enable(backup: Option<&str>) -> Result<String, String> {
         let host = c.host();
         let stamp = crate::util::local_time(crate::util::now()).replace(['-', ' ', ':'], "");
         let file = format!("{dir}/{host}-{}.tar", &stamp[..12.min(stamp.len())]);
-        println!("Backing up {} ({} entries) to {ssh}:{file} ...", names.join(", "), entries);
+        println!(
+            "Backing up {} ({} entries) to {ssh}:{file} ...",
+            names.join(", "),
+            entries
+        );
         let mut tar = std::process::Command::new("tar")
             .arg("-C")
             .arg(&base)
@@ -748,7 +758,8 @@ fn enable(backup: Option<&str>) -> Result<String, String> {
             .stdout(std::process::Stdio::piped())
             .spawn()
             .map_err(|e| format!("tar: {e}"))?;
-        let remote = format!("set -e; mkdir -p '{dir}'; cat > '{file}.part'; stat -c %s '{file}.part'");
+        let remote =
+            format!("set -e; mkdir -p '{dir}'; cat > '{file}.part'; stat -c %s '{file}.part'");
         let mut up = std::process::Command::new("ssh")
             .args(crate::client::ssh_args(ssh))
             .arg(remote)
@@ -766,15 +777,21 @@ fn enable(backup: Option<&str>) -> Result<String, String> {
                 if n == 0 {
                     break;
                 }
-                to.write_all(&buf[..n]).map_err(|e| format!("sending the backup: {e}"))?;
+                to.write_all(&buf[..n])
+                    .map_err(|e| format!("sending the backup: {e}"))?;
                 sent += n as u64;
             }
         }
         let tar_ok = tar.wait().map(|s| s.success()).unwrap_or(false);
         let out = up.wait_with_output().map_err(|e| e.to_string())?;
-        let got: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(0);
+        let got: u64 = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(0);
         if !tar_ok || !out.status.success() || got != sent {
-            return Err(format!("the backup did not arrive whole ({got} of {sent} bytes); NIRUVAULT stays off"));
+            return Err(format!(
+                "the backup did not arrive whole ({got} of {sent} bytes); NIRUVAULT stays off"
+            ));
         }
         let check = std::process::Command::new("ssh")
             .args(crate::client::ssh_args(ssh))
@@ -782,7 +799,10 @@ fn enable(backup: Option<&str>) -> Result<String, String> {
             .stdin(std::process::Stdio::null())
             .output()
             .map_err(|e| e.to_string())?;
-        let listed: u64 = String::from_utf8_lossy(&check.stdout).trim().parse().unwrap_or(0);
+        let listed: u64 = String::from_utf8_lossy(&check.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(0);
         if listed != entries {
             return Err(format!("the backup lists {listed} entries, the folders have {entries}; NIRUVAULT stays off"));
         }
@@ -795,11 +815,16 @@ fn enable(backup: Option<&str>) -> Result<String, String> {
         if !fin.success() {
             return Err("could not finish the backup file; NIRUVAULT stays off".into());
         }
-        println!("Backup verified: {} in {listed} entries.", human_bytes(sent));
+        println!(
+            "Backup verified: {} in {listed} entries.",
+            human_bytes(sent)
+        );
     }
-    let _ = home;
     c.enabled = true;
     c.check()?;
     c.save()?;
-    Ok("NIRUVAULT is on: the agent imports this computer's projects now (nothing is overwritten).".into())
+    Ok(
+        "NIRUVAULT is on: the agent imports this computer's projects now (nothing is overwritten)."
+            .into(),
+    )
 }

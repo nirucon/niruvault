@@ -838,6 +838,9 @@ fn chip(
 
 /// What a state means, for the detail pane.
 fn explain(p: &ViewProject) -> String {
+    if p.status == "conflict" {
+        return format!("Changed here and on {} since the last sync.", other_host(p));
+    }
     if !p.detail.is_empty() {
         let mut d = p.detail.clone();
         if let Some(c) = d.get(..1) {
@@ -881,6 +884,25 @@ fn kind_word(k: &str) -> &str {
         "import" => "imported",
         "trash" => "trashed",
         other => other,
+    }
+}
+
+/// Black or white text, whichever reads better on `bg`.
+fn on(bg: u32) -> u32 {
+    let c = |s: u32| ((bg >> s) & 0xff) as f32 / 255.0;
+    let l = 0.2126 * c(16) + 0.7152 * c(8) + 0.0722 * c(0);
+    if l > 0.55 {
+        0x111111
+    } else {
+        0xf4f4f4
+    }
+}
+
+fn files(n: u64) -> String {
+    if n == 1 {
+        "1 file".into()
+    } else {
+        format!("{n} files")
     }
 }
 
@@ -982,7 +1004,7 @@ impl P<'_> {
                 } else {
                     pal.accent
                 },
-                if pal.light { 0xffffff } else { pal.background },
+                on(pal.accent),
             )
         } else {
             (
@@ -1527,7 +1549,7 @@ impl App {
             sub.push(human_bytes(pr.bytes));
         }
         if pr.files > 0 {
-            sub.push(format!("{} files", pr.files));
+            sub.push(files(pr.files));
         }
         if let Some(app) = &pr.open_here {
             sub.push(format!("open here in {app}"));
@@ -1582,7 +1604,7 @@ impl App {
             facts.push(format!("Newest: {} from {}{when}", pr.head, pr.head_host));
         }
         if pr.bytes > 0 {
-            facts.push(format!("{} in {} files", human_bytes(pr.bytes), pr.files));
+            facts.push(format!("{} in {}", human_bytes(pr.bytes), files(pr.files)));
         }
         if !facts.is_empty() {
             p.text_max(x, y, &facts.join("    "), 0.82, pal.muted, iw);

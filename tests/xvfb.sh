@@ -145,7 +145,7 @@ start_window() {
   PIDS+=($APP)
   WIN=
   for _ in $(seq 100); do
-    WIN=$(xdotool search --class niruvault 2>/dev/null | head -1 || :)
+    WIN=$(xdotool search --onlyvisible --class niruvault 2>/dev/null | head -1 || :)
     [ -n "$WIN" ] && grep -q "first frame" "$T/app.log" && break
     sleep 0.05
   done
@@ -154,7 +154,7 @@ start_window() {
   xdotool windowfocus --sync "$WIN" 2>/dev/null || :
   sleep 0.6
 }
-key() { xdotool key --window "$WIN" "$@"; sleep 0.35; }
+key() { xdotool key "$@"; sleep 0.35; }
 shot() { import -window root "$SHOTS/$THEME-$1.png"; }
 alive() { kill -0 "$APP" 2>/dev/null || fail "the window died ($1)"; }
 
@@ -166,7 +166,7 @@ for THEME in $THEMES; do
   if [ $first = 1 ]; then
     # A second start raises the first window and exits at once.
     timeout 5 env NIRUVAULT_RUNTIME="$T/b/run" "$BIN" gui || fail "the second start did not exit"
-    [ "$(xdotool search --class niruvault | wc -l)" -le 2 ] || fail "a second window opened"
+    [ "$(xdotool search --onlyvisible --class niruvault | wc -l)" -le 1 ] || fail "a second window opened"
     # Idle: nothing changes, nothing runs.
     sleep 1
     t0=$(awk '{print $14+$15}' "/proc/$APP/stat")
@@ -200,7 +200,7 @@ for THEME in $THEMES; do
   shot 8-settings
   key F1
   key slash
-  xdotool type --window "$WIN" --delay 60 "song"; sleep 0.3
+  xdotool type --delay 60 "song"; sleep 0.3
   shot 9-filter
   key Escape
   alive keys
