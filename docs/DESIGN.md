@@ -141,6 +141,37 @@ render and NIRUDAW caches, editor and partial files (`*~`, `.#*`, `*.tmp`,
 root adds patterns (one per line, `*` and `?`, a trailing `/` for folders,
 `#` comments).
 
+### Not managed paths (libraries)
+
+A plain ignore pattern would be wrong for a folder that another tool
+syncs: added to a library that is already in the vault, it makes the scan
+see the folder's files as removed, the merge drops them from the next
+version, and every other computer deletes them on its next pull. So a
+library has a second kind of exclusion, paths that are not managed:
+
+- the scan never enters them (`Rules::pruned`, exact path prefixes);
+- every comparison and merge uses `managed(version)`, the version without
+  those paths, so a missing file there is never a change;
+- every version this computer commits (push, merge, restore) gets the
+  head's entries under those paths back unchanged (`with_kept`), so the
+  vault never loses them and no computer, an older NIRUVAULT included, ever
+  sees them deleted;
+- a pull skips them in the stage and, right after the exchange, renames the
+  folders from the old copy into the new one. A `.keep` note beside the
+  stage names them first, so a run killed in between moves them back
+  (`clean_stages`) instead of deleting the stage. A folder that appeared in
+  the meantime is merged in entry by entry; anything that cannot move is
+  kept in `ROOT/.niruvault/kept/`, never removed;
+- a library with such a folder present is never removed because of the
+  server's trash.
+
+The paths are the root's `exclude` plus every `nirux samples` collection
+folder inside the library: built-in defaults (so they hold even without
+the file) and the collections of `~/.config/nirux/samples.toml`, read at
+every sync. The state remembers the paths of the last sync
+(`unmanaged`); a path that is managed again is merged once against a base
+without it, so the vault's files come back and nothing is deleted.
+
 ## The agent
 
 - One per user (flock in `$XDG_RUNTIME_DIR/niruvault/`), started with the

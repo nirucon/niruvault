@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Folders in a library that NIRUVAULT does not manage: every `nirux samples`
+  collection folder inside a library (by default
+  `~/Music/Drum-machines/NIRU Drum Samples`; others from
+  `~/.config/nirux/samples.toml`), and the paths of a library's new
+  `exclude` list. They are neither sent nor fetched, and nothing in them is
+  ever deleted: not here, not on other computers, not in the vault, also
+  not when a folder first becomes not managed. What the vault holds of them
+  stays in every version as history. A fetched version leaves them as they
+  are. `nirux_samples = false` turns the automatic part off.
+- A folder that is managed again is merged once with the vault's copy, so
+  its files come back and none count as deleted.
+
 ## 0.1.0 (2026-12-22)
 
 First release.

@@ -56,6 +56,29 @@ whatever a `.niruvaultignore` in a project or root lists (`*` and `?`, a
 trailing `/` for folders). Folders without a project file (`_Unsaved`,
 `Backups`) are listed and left alone.
 
+### Folders NIRUVAULT does not manage
+
+Some folders inside a library belong to another sync, such as the sample
+packs of `nirux samples` (`~/Music/Drum-machines/NIRU Drum Samples`). Such a
+folder is not managed at all:
+
+- its files are neither sent nor fetched, and a new version fetched into
+  the library leaves the folder exactly as it is (it is moved across, never
+  copied or rebuilt);
+- nothing in it is ever deleted, here, on another computer or in the vault,
+  also not when the folder first becomes not managed: what the vault
+  already holds of it stays in every new version, unchanged, as history;
+- a library that holds such a folder is never removed because it was
+  trashed elsewhere.
+
+Which folders: every `nirux samples` collection folder that lies inside a
+library. NIRUVAULT knows the two defaults (`NIRU Drum Samples` and
+`NIRU Instruments`) and reads `~/.config/nirux/samples.toml` for others, at
+every sync. `nirux_samples = false` turns this off. A library can list more
+with `exclude` (paths inside it). When a folder is managed again, the next
+sync merges it once with what the vault has there, so its files come back
+and nothing counts as deleted.
+
 ## Use
 
     niruvault                         the window
@@ -86,6 +109,7 @@ server = "nifelheim"
 quiet_seconds = 20
 sync_rpp_bak = false
 pull_new = true
+nirux_samples = true   # leave the nirux samples folders out of libraries
 
 [[servers]]
 name = "nifelheim"
@@ -96,6 +120,12 @@ command = ".local/bin/niruvault serve --store /srv/vault"
 name = "reaper"
 path = "~/Music/Reaper-projects"
 kind = "reaper"        # reaper, nirudaw, folders or library
+
+[[roots]]
+name = "drum-machines"
+path = "~/Music/Drum-machines"
+kind = "library"
+exclude = ["Loops/"]   # libraries only: not managed, never deleted
 ```
 
 The server needs the same `niruvault` program in `~/.local/bin` and a store
