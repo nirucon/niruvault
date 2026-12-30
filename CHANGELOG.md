@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-30)
 
 - Folders in a library that NIRUVAULT does not manage: every `nirux samples`
   collection folder inside a library (by default
