@@ -52,6 +52,11 @@ pub struct ProjState {
     pub files: u64,
     #[serde(default)]
     pub bytes: u64,
+    /// Libraries: the paths that were not managed at the last sync. One
+    /// that is managed again is merged in once with what the vault has
+    /// there (so its files come back, and none count as deleted).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmanaged: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -136,6 +141,8 @@ pub struct Engine {
     /// Quiet period for this run (nanoseconds).
     pub quiet_ns: i64,
     pub skipped_folders: Vec<String>,
+    /// The folders `nirux samples` manages here (see `kept`).
+    pub sample_dirs: Vec<PathBuf>,
 }
 
 fn key(id: &str) -> String {
@@ -144,6 +151,71 @@ fn key(id: &str) -> String {
 
 fn manifests_dir() -> PathBuf {
     state_dir().join("manifests")
+}
+
+fn under_any(path: &str, keep: &[String]) -> bool {
+    keep.iter().any(|k| crate::ignore::under(path, k))
+}
+
+/// A version without what this library does not manage: what is compared
+/// with the folder here and merged.
+fn managed(m: &Manifest, keep: &[String]) -> Manifest {
+    let mut m = m.clone();
+    if !keep.is_empty() {
+        m.files.retain(|e| !under_any(&e.path, keep));
+    }
+    m
+}
+
+/// `files` (managed ones) plus what `from` holds under the not managed
+/// paths, unchanged: the vault never loses them, so no computer (an older
+/// NIRUVAULT included) ever sees them as deleted.
+fn with_kept(
+    mut files: Vec<manifest::Entry>,
+    from: Option<&Manifest>,
+    keep: &[String],
+) -> Vec<manifest::Entry> {
+    if keep.is_empty() {
+        return files;
+    }
+    files.retain(|e| !under_any(&e.path, keep));
+    if let Some(f) = from {
+        files.extend(f.files.iter().filter(|e| under_any(&e.path, keep)).cloned());
+    }
+    files
+}
+
+/// The not managed paths of a library (see `Engine::kept`).
+pub fn kept_paths(root: &Root, sample_dirs: &[PathBuf]) -> Vec<String> {
+    if root.kind != RootKind::Library {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = root
+        .exclude
+        .iter()
+        .map(|x| x.trim_matches('/').to_string())
+        .filter(|x| !x.is_empty())
+        .collect();
+    let dir = root.dir();
+    for d in sample_dirs {
+        if let Some(rel) = rel_inside(d, &dir).filter(|r| !r.is_empty()) {
+            out.push(rel);
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// `dir` relative to `root`, when it is inside it (lexically, or after
+/// resolving links on both).
+fn rel_inside(dir: &Path, root: &Path) -> Option<String> {
+    let lexical = dir.strip_prefix(root).ok().map(|r| r.to_path_buf());
+    let rest = lexical.or_else(|| {
+        let (d, r) = (dir.canonicalize().ok()?, root.canonicalize().ok()?);
+        d.strip_prefix(r).ok().map(|r| r.to_path_buf())
+    })?;
+    rest.to_str().map(|s| s.trim_matches('/').to_string())
 }
 
 impl Engine {
@@ -166,7 +238,51 @@ impl Engine {
             notify: Arc::new(|| {}),
             quiet_ns,
             skipped_folders: Vec::new(),
+            sample_dirs: Vec::new(),
         }
+        .with_sample_dirs()
+    }
+
+    fn with_sample_dirs(mut self) -> Engine {
+        self.refresh_sample_dirs();
+        self
+    }
+
+    /// Read again which folders `nirux samples` manages (each sync).
+    pub fn refresh_sample_dirs(&mut self) {
+        self.sample_dirs = if self.cfg.nirux_samples {
+            crate::config::nirux_sample_dirs()
+        } else {
+            Vec::new()
+        };
+    }
+
+    /// The paths inside a library NIRUVAULT does not manage: the root's
+    /// `exclude` and every `nirux samples` collection folder inside it.
+    /// Empty for project roots.
+    pub fn kept(&self, root: &Root) -> Vec<String> {
+        kept_paths(root, &self.sample_dirs)
+    }
+
+    /// A library that is itself a `nirux samples` collection (or inside
+    /// one) is not managed at all.
+    fn root_unmanaged(&self, root: &Root) -> bool {
+        root.kind == RootKind::Library
+            && self
+                .sample_dirs
+                .iter()
+                .any(|d| rel_inside(&root.dir(), d).is_some())
+    }
+
+    fn rules_for(&self, place: &Place) -> Rules {
+        let mut rules = self.rules.clone();
+        if place.root.kind != RootKind::Library {
+            rules.add_file(&place.root.dir());
+        }
+        for k in self.kept(&place.root) {
+            rules.add_pruned(&k);
+        }
+        rules
     }
 
     pub fn say(&mut self, msg: impl Into<String>) {
@@ -252,7 +368,7 @@ impl Engine {
         };
         let root = self.cfg.root(rname)?.clone();
         if root.kind == RootKind::Library {
-            if !name.is_empty() {
+            if !name.is_empty() || self.root_unmanaged(&root) {
                 return None;
             }
             return Some(Place {
@@ -390,10 +506,7 @@ impl Engine {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        let mut rules = self.rules.clone();
-        if place.root.kind != RootKind::Library {
-            rules.add_file(&place.root.dir());
-        }
+        let rules = self.rules_for(place);
         let s = scan::scan(
             &place.path,
             &place.id,
@@ -482,6 +595,7 @@ impl Engine {
                 materialize::clean_stages(parent);
             }
         }
+        self.refresh_sample_dirs();
         self.guard_roots();
         let ids = self.all_ids();
         let mut attention = 0;
@@ -571,6 +685,22 @@ impl Engine {
             return Ok(());
         };
         let r = self.sync_place(&place, mode);
+        let keep = self.kept(&place.root);
+        if let Some(p) = self.state.projects.get_mut(id) {
+            // Forgotten only once in sync: until then it is merged in.
+            if p.status != "in-sync" {
+                for k in std::mem::take(&mut p.unmanaged) {
+                    if !keep.contains(&k) {
+                        p.unmanaged.push(k);
+                    }
+                }
+                p.unmanaged.extend(keep);
+                p.unmanaged.sort();
+                p.unmanaged.dedup();
+            } else {
+                p.unmanaged = keep;
+            }
+        }
         match &r {
             Ok(()) => {
                 let p = self.ps(id);
@@ -603,6 +733,7 @@ impl Engine {
     fn sync_place(&mut self, place: &Place, mode: Mode) -> io::Result<()> {
         let id = place.id.clone();
         let library = place.root.kind == RootKind::Library;
+        let keep = self.kept(&place.root);
         let exists = place.path.is_dir();
         let head = self.heads.get(&id).cloned();
         let server = Server {
@@ -642,11 +773,39 @@ impl Engine {
         {
             return self.refresh_conflict(place, scan.as_ref(), server);
         }
+        // Managed again (an exclude removed): what is missing here under
+        // those paths was never deleted, so merge once with a base that
+        // leaves them out: the vault's files come back, nothing is removed.
+        let was = self
+            .state
+            .projects
+            .get(&id)
+            .map(|p| p.unmanaged.clone())
+            .unwrap_or_default();
+        let reopened: Vec<String> = was.into_iter().filter(|w| !keep.contains(w)).collect();
+        if let (true, Some(s), Some(b), Some(h)) = (
+            library && !reopened.is_empty() && !server.trashed,
+            &scan,
+            base,
+            server.head,
+        ) {
+            if !s.busy.is_empty() || mode != Mode::Both {
+                self.set_status(
+                    &id,
+                    "local-changes",
+                    "waits to merge with the vault's copy of a folder managed again",
+                );
+                return Ok(());
+            }
+            let all: Vec<String> = keep.iter().chain(&reopened).cloned().collect();
+            let bm = managed(&self.manifest(&b)?, &all);
+            return self.merge(place, s, &bm, h);
+        }
         let local = match (&scan, base) {
             (None, _) => Local::Missing,
             (Some(_), None) => Local::Changed,
             (Some(s), Some(b)) => {
-                let bm = self.manifest(&b)?;
+                let bm = managed(&self.manifest(&b)?, &keep);
                 if s.manifest.same_content(&bm) {
                     Local::Same
                 } else {
@@ -743,9 +902,18 @@ impl Engine {
                     self.set_status(&id, "trashed", "moved to the trash on another computer");
                     return Ok(());
                 }
+                // A library that holds folders NIRUVAULT does not manage is
+                // never removed: they are not the vault's to delete.
+                if keep
+                    .iter()
+                    .any(|k| fs::symlink_metadata(place.path.join(k)).is_ok())
+                {
+                    self.set_status(&id, "trashed", "moved to the trash on another computer; kept here: it holds folders NIRUVAULT does not manage");
+                    return Ok(());
+                }
                 // Check again just before: still exactly the trashed version.
                 let again = self.scan(place, 0)?;
-                let bm = self.manifest(&base.expect("base"))?;
+                let bm = managed(&self.manifest(&base.expect("base"))?, &keep);
                 if !again.manifest.same_content(&bm) {
                     return Ok(());
                 }
@@ -792,6 +960,19 @@ impl Engine {
     ) -> io::Result<()> {
         let id = place.id.clone();
         let mut m = m.clone();
+        let keep = self.kept(&place.root);
+        if !keep.is_empty() {
+            let from = match expected.or(parent) {
+                Some(v) => Some(self.manifest(&v)?),
+                None => None,
+            };
+            m = Manifest::new(
+                &m.project,
+                &m.host,
+                m.time,
+                with_kept(m.files, from.as_ref(), &keep),
+            );
+        }
         m.parent = expected.or(parent);
         m.host = self.host.clone();
         m.time = now();
@@ -827,8 +1008,8 @@ impl Engine {
                 let base = self.state.projects.get(&id).and_then(|p| p.base);
                 let head = self.heads.get(&id).and_then(|h| h.head);
                 if let Some(hv) = head.filter(|h| Some(*h) != base) {
-                    let hm = self.manifest(&hv)?;
-                    if hm.same_content(&m) {
+                    let hm = managed(&self.manifest(&hv)?, &keep);
+                    if hm.same_content(&managed(&m, &keep)) {
                         self.ps(&id).base = head;
                         self.set_status(&id, "in-sync", "");
                         return Ok(());
@@ -972,11 +1153,13 @@ impl Engine {
         let local_copy = |h: &Hash| idx.get(h).filter(|p| p.is_file()).cloned();
         let carry: Vec<String> = scan.map(|s| s.ignored.clone()).unwrap_or_default();
         let current = scan.map(|s| s.manifest.clone());
+        let keep = self.kept(&place.root);
         let plan = Plan {
             target: place.path.clone(),
             version: &m,
             current: current.as_ref(),
             carry: &carry,
+            keep: &keep,
             local_copy: &local_copy,
         };
         let mut conn = self.conn.take();
@@ -1000,7 +1183,7 @@ impl Engine {
         };
         // Check again just before the swap: the folder is still what we
         // scanned (nobody saved in the meantime).
-        let rules = self.rules.clone();
+        let rules = self.rules_for(place);
         let (host, quiet) = (self.host.clone(), 0);
         let before = current.clone();
         let place2 = place.clone();
@@ -1012,11 +1195,7 @@ impl Engine {
                 if let Ok(bytes) = fs::read(&cp) {
                     cache = serde_json::from_slice(&bytes).unwrap_or_default();
                 }
-                let mut r = rules.clone();
-                if place2.root.kind != RootKind::Library {
-                    r.add_file(&place2.root.dir());
-                }
-                scan::scan(&place2.path, &place2.id, &host, &r, &mut cache, quiet)
+                scan::scan(&place2.path, &place2.id, &host, &rules, &mut cache, quiet)
                     .map(|s| s.manifest.same_content(b))
                     .unwrap_or(false)
             }
@@ -1059,7 +1238,8 @@ impl Engine {
     ) -> io::Result<()> {
         let id = place.id.clone();
         let head = server.head.expect("head");
-        let hm = self.manifest(&head)?;
+        let keep = self.kept(&place.root);
+        let hm = managed(&self.manifest(&head)?, &keep);
         if s.manifest.same_content(&hm) {
             self.ps(&id).base = Some(head);
             self.set_status(&id, "in-sync", "");
@@ -1078,7 +1258,7 @@ impl Engine {
             if v == head {
                 continue;
             }
-            let m = self.manifest(&v)?;
+            let m = managed(&self.manifest(&v)?, &keep);
             if s.manifest.same_content(&m) {
                 self.ps(&id).base = Some(v);
                 self.say(format!("{id}: an older version of the vault's; updating"));
@@ -1175,7 +1355,7 @@ impl Engine {
         };
         // Same as the server's head now (copied by hand): settled.
         if let Some(h) = server.head {
-            let hm = self.manifest(&h)?;
+            let hm = managed(&self.manifest(&h)?, &self.kept(&place.root));
             if hm.same_content(&s.manifest) {
                 let host = self.host.clone();
                 let r = self.conn().and_then(|cn| cn.settle(&id, &host));
@@ -1221,8 +1401,12 @@ impl Engine {
     /// The base moves only once the result is on disk here.
     fn merge(&mut self, place: &Place, s: &Scan, base: &Manifest, head: Hash) -> io::Result<()> {
         let id = place.id.clone();
+        let keep = self.kept(&place.root);
         let theirs = self.manifest(&head)?;
-        let files = manifest::merge(base, &s.manifest, &theirs);
+        // What is not managed here is left out of the merge (so it is never
+        // a deletion) and comes back from the head as it is.
+        let files = manifest::merge(&managed(base, &keep), &s.manifest, &managed(&theirs, &keep));
+        let files = with_kept(files, Some(&theirs), &keep);
         let mut m = Manifest::new(&id, &self.host, now(), files);
         let v = if m.same_content(&theirs) {
             head
@@ -1252,7 +1436,7 @@ impl Engine {
                 }
             }
         };
-        if m.same_content(&s.manifest) {
+        if managed(&m, &keep).same_content(&s.manifest) {
             self.ps(&id).base = Some(v);
             self.set_status(&id, "in-sync", "");
             return Ok(());
@@ -1432,7 +1616,7 @@ impl Engine {
         if place.path.exists() {
             if let Some(b) = base {
                 let s = self.scan(&place, 0)?;
-                let bm = self.manifest(&b)?;
+                let bm = managed(&self.manifest(&b)?, &self.kept(&place.root));
                 if !s.manifest.same_content(&bm) {
                     return Err(io::Error::other(
                         "this computer has changes that are not sent yet: sync first",
@@ -1441,7 +1625,15 @@ impl Engine {
             }
         }
         let old = self.manifest(&v)?;
-        let mut m = Manifest::new(id, &self.host, now(), old.files.clone());
+        // What is not managed stays as the head has it, whatever the old
+        // version held there.
+        let keep = self.kept(&place.root);
+        let current = match server_head {
+            Some(h) if !keep.is_empty() => Some(self.manifest(&h)?),
+            _ => None,
+        };
+        let files = with_kept(old.files.clone(), current.as_ref().or(Some(&old)), &keep);
+        let mut m = Manifest::new(id, &self.host, now(), files);
         m.parent = server_head;
         let bytes = m.to_bytes();
         let host = self.host.clone();
@@ -1818,4 +2010,51 @@ pub fn is_network(e: &io::Error) -> bool {
             | io::ErrorKind::NotConnected
             | io::ErrorKind::TimedOut
     ) || e.to_string().starts_with("cannot start ssh")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::Entry;
+
+    fn f(p: &str, c: &str) -> Entry {
+        Entry::file(p, c.len() as u64, 1, false, Hash::of(c.as_bytes()), vec![])
+    }
+
+    #[test]
+    fn not_managed_entries_are_compared_without_and_kept_from_the_vault() {
+        let keep = vec!["NIRU Drum Samples".to_string()];
+        let head = Manifest::new(
+            "drum-machines",
+            "a",
+            1,
+            vec![f("NIRU Drum Samples/P/k.wav", "k"), f("Other/t.wav", "t")],
+        );
+        assert_eq!(managed(&head, &keep).files.len(), 1);
+        assert_eq!(managed(&head, &[]).files.len(), 2);
+        let mine = vec![
+            f("Other/t.wav", "t"),
+            f("Other/h.wav", "h"),
+            f("NIRU Drum Samples/x", "x"),
+        ];
+        let out = with_kept(mine, Some(&head), &keep);
+        let paths: Vec<&str> = out.iter().map(|e| e.path.as_str()).collect();
+        assert!(paths.contains(&"NIRU Drum Samples/P/k.wav"));
+        assert!(!paths.contains(&"NIRU Drum Samples/x"));
+        assert_eq!(out.len(), 3);
+        assert_eq!(
+            rel_inside(
+                Path::new("/h/Music/Drum-machines/NIRU Drum Samples"),
+                Path::new("/h/Music/Drum-machines")
+            ),
+            Some("NIRU Drum Samples".into())
+        );
+        assert_eq!(
+            rel_inside(
+                Path::new("/h/Music/Instruments/X"),
+                Path::new("/h/Music/Drum-machines")
+            ),
+            None
+        );
+    }
 }

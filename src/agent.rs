@@ -87,6 +87,8 @@ struct Watches {
     roots: Vec<(String, PathBuf, RootKind)>,
     parents: HashMap<i32, usize>,
     config_wd: i32,
+    /// Per root: the paths not managed (never watched, events ignored).
+    keep: Vec<Vec<String>>,
 }
 
 const MASK: u32 = libc::IN_CLOSE_WRITE
@@ -121,6 +123,12 @@ impl Watches {
             roots: Vec::new(),
             parents: HashMap::new(),
             config_wd: -1,
+            keep: Vec::new(),
+        };
+        let samples = if cfg.nirux_samples {
+            crate::config::nirux_sample_dirs()
+        } else {
+            Vec::new()
         };
         let cdir = crate::util::config_dir();
         let _ = fs::create_dir_all(&cdir);
@@ -133,6 +141,7 @@ impl Watches {
             for (i, r) in cfg.roots.iter().enumerate() {
                 let dir = r.dir();
                 w.roots.push((r.name.clone(), dir.clone(), r.kind));
+                w.keep.push(crate::engine::kept_paths(r, &samples));
                 if let Some(parent) = dir.parent() {
                     let pw = add_watch(
                         w.fd.as_raw_fd(),
@@ -161,6 +170,10 @@ impl Watches {
             .unwrap_or_default();
         let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if !rel.as_os_str().is_empty() && (name.starts_with(".niruvault") || name == "_Peaks") {
+            return;
+        }
+        let r = rel.to_string_lossy();
+        if self.keep[root].iter().any(|k| crate::ignore::under(&r, k)) {
             return;
         }
         let wd = add_watch(self.fd.as_raw_fd(), dir, MASK | libc::IN_ONLYDIR);
@@ -239,6 +252,12 @@ impl Watches {
                     format!("{}/{name}", rel.to_string_lossy())
                 };
                 if !name.is_empty() && rules.ignored(&name, is_dir) {
+                    continue;
+                }
+                if self.keep[ri]
+                    .iter()
+                    .any(|k| crate::ignore::under(&relname, k))
+                {
                     continue;
                 }
                 if is_dir && mask & (libc::IN_CREATE | libc::IN_MOVED_TO) != 0 {

@@ -84,7 +84,8 @@ impl Host {
             .env("NIRUVAULT_STATE", self.home.join("state"))
             .env("NIRUVAULT_RUNTIME", self.home.join("run"))
             .env("NIRUVAULT_HOST", &self.name)
-            .env_remove("DISPLAY");
+            .env_remove("DISPLAY")
+            .env_remove("XDG_CONFIG_HOME");
         c
     }
 
@@ -612,4 +613,237 @@ fn a_big_sparse_file_streams_in_little_memory() {
     // All-zero chunks are one object: the store stays tiny.
     let du = a.ok(&["du"]);
     assert!(du.contains("objects"), "{du}");
+}
+
+/// The drum-machines library as in the default config, and whether the
+/// `nirux samples` folders are left out (`nirux_samples`).
+fn with_drum_machines(h: &Host, nirux_samples: bool, extra: &str) {
+    let p = h.home.join("config/config.toml");
+    let text = fs::read_to_string(&p).unwrap();
+    let text = text
+        .lines()
+        .filter(|l| !l.starts_with("nirux_samples"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = if text.contains("name = \"drum-machines\"") {
+        text
+    } else {
+        format!(
+            "{text}\n\n[[roots]]\nname = \"drum-machines\"\npath = \"{}\"\nkind = \"library\"\n{extra}",
+            h.home.join("Music/Drum-machines").display()
+        )
+    };
+    fs::write(&p, format!("nirux_samples = {nirux_samples}\n{text}\n")).unwrap();
+}
+
+fn versions(h: &Host, id: &str) -> Vec<(String, String)> {
+    let v: serde_json::Value = serde_json::from_str(&h.ok(&["log", id, "--json"])).unwrap();
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["kind"].as_str().unwrap_or("").to_string(),
+                e["v"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect()
+}
+
+/// No version of `id` ever removed a file, and nothing went to the trash.
+fn vault_never_deleted(h: &Host, id: &str) {
+    let vs = versions(h, id);
+    assert!(
+        vs.iter().all(|(k, _)| k != "trash"),
+        "{id} was trashed: {vs:?}"
+    );
+    let hashes: Vec<&String> = vs
+        .iter()
+        .map(|(_, v)| v)
+        .filter(|v| !v.is_empty())
+        .collect();
+    assert!(hashes.len() >= 2, "{vs:?}");
+    for w in hashes.windows(2) {
+        let d = h.ok(&["diff", id, w[0], w[1]]);
+        assert!(
+            !d.lines().any(|l| l.starts_with("- ")),
+            "{id} {} -> {} removed files:\n{d}",
+            w[0],
+            w[1]
+        );
+    }
+}
+
+#[test]
+fn nirux_samples_folders_become_not_managed_and_nothing_is_deleted() {
+    let v = Vault::new("exclude");
+    let a = v.host("othala");
+    let b = v.host("void3");
+    let dm = |h: &Host| h.home.join("Music/Drum-machines");
+    // Before: niruvault syncs everything in the library, the samples
+    // folder included (as the 0.1.0 agents did).
+    for h in [&a, &b] {
+        with_drum_machines(h, false, "");
+    }
+    write(
+        &dm(&a),
+        &[
+            ("NIRU Drum Samples/Pack1/kick.wav", b"kick"),
+            ("NIRU Drum Samples/Pack1/snare.wav", b"snare"),
+            ("Other/tom.wav", b"tom"),
+        ],
+    );
+    settle();
+    a.sync();
+    b.sync();
+    a.sync();
+    assert_eq!(
+        tree(&dm(&b))
+            .get("NIRU Drum Samples/Pack1/kick.wav")
+            .map(|v| v.as_slice()),
+        Some(&b"kick"[..])
+    );
+    // Now nirux samples owns the folder: both computers leave it out.
+    for h in [&a, &b] {
+        with_drum_machines(h, true, "");
+    }
+    // Work on both sides: managed files change, the samples folder gets a
+    // new pack on one computer and loses a file on the other.
+    write(
+        &dm(&a),
+        &[
+            ("Other/hat.wav", b"hat"),
+            ("NIRU Drum Samples/Pack2/new.wav", b"new"),
+        ],
+    );
+    write(&dm(&b), &[("Mine/clap.wav", b"clap")]);
+    fs::remove_file(dm(&b).join("NIRU Drum Samples/Pack1/snare.wav")).unwrap();
+    settle();
+    for h in [&a, &b, &a, &b] {
+        let out = h.sync();
+        assert!(!out.contains("trash"), "{}: {out}", h.name);
+    }
+    let (ta, tb) = (tree(&dm(&a)), tree(&dm(&b)));
+    // Managed files travel as before.
+    for t in [&ta, &tb] {
+        assert!(t.contains_key("Other/hat.wav") && t.contains_key("Mine/clap.wav"));
+        assert!(t.contains_key("Other/tom.wav"));
+        assert!(t.contains_key("NIRU Drum Samples/Pack1/kick.wav"));
+    }
+    // Not managed: neither copied nor deleted, on either side.
+    assert!(
+        ta.contains_key("NIRU Drum Samples/Pack1/snare.wav"),
+        "a lost a file"
+    );
+    assert!(ta.contains_key("NIRU Drum Samples/Pack2/new.wav"));
+    assert!(!tb.contains_key("NIRU Drum Samples/Pack2/new.wav"));
+    assert!(!tb.contains_key("NIRU Drum Samples/Pack1/snare.wav"));
+    for h in [&a, &b] {
+        assert_eq!(h.project_status("drum-machines"), "in-sync", "{}", h.name);
+    }
+    // The vault never recorded a deletion: every version still holds the
+    // samples it had (they stay as history), and nothing was trashed.
+    vault_never_deleted(&a, "drum-machines");
+    let first = versions(&a, "drum-machines")
+        .into_iter()
+        .find(|(_, v)| !v.is_empty())
+        .unwrap()
+        .1;
+    let d = a.ok(&["diff", "drum-machines", &first]);
+    assert!(
+        !d.lines().any(|l| l.starts_with("+ NIRU Drum Samples")),
+        "{d}"
+    );
+    // A computer that stops leaving it out again gets the vault's copy
+    // back without losing its own (the library merge only adds here).
+    with_drum_machines(&b, false, "");
+    settle();
+    b.sync();
+    a.sync();
+    let tb = tree(&dm(&b));
+    assert!(tb.contains_key("NIRU Drum Samples/Pack1/kick.wav"));
+    assert_eq!(
+        tb.get("NIRU Drum Samples/Pack1/snare.wav")
+            .map(|v| v.as_slice()),
+        Some(&b"snare"[..]),
+        "the file deleted here while not managed comes back"
+    );
+    assert!(tree(&dm(&a)).contains_key("NIRU Drum Samples/Pack1/snare.wav"));
+    assert_eq!(b.project_status("drum-machines"), "in-sync");
+    vault_never_deleted(&a, "drum-machines");
+}
+
+#[test]
+fn excluded_paths_from_the_config_and_samples_toml_are_not_managed() {
+    let v = Vault::new("exclude-cfg");
+    let a = v.host("othala");
+    let b = v.host("void3");
+    let lib = |h: &Host| h.home.join("Music/Samples");
+    // A collection of its own in nirux samples, inside the samples library.
+    for h in [&a, &b] {
+        fs::create_dir_all(h.home.join(".config/nirux")).unwrap();
+        fs::write(
+            h.home.join(".config/nirux/samples.toml"),
+            "[samples]\ncollections = [\"NIRU Drum Samples\", \"Field\"]\n\n[samples.local]\n\"Field\" = \"~/Music/Samples/Field\"\n",
+        )
+        .unwrap();
+    }
+    write(
+        &lib(&a),
+        &[
+            ("Field/rain.wav", b"rain"),
+            ("Loops/l1.wav", b"l1"),
+            ("Keys/k1.wav", b"k1"),
+        ],
+    );
+    // A root exclude in the config as well.
+    for h in [&a, &b] {
+        let p = h.home.join("config/config.toml");
+        let t = fs::read_to_string(&p).unwrap();
+        fs::write(
+            &p,
+            t.replace(
+                "kind = \"library\"\n",
+                "kind = \"library\"\nexclude = [\"Loops/\"]\n",
+            ),
+        )
+        .unwrap();
+    }
+    settle();
+    a.sync();
+    b.sync();
+    let tb = tree(&lib(&b));
+    assert!(tb.contains_key("Keys/k1.wav"));
+    assert!(!tb.contains_key("Field/rain.wav") && !tb.contains_key("Loops/l1.wav"));
+    // A new version fetched into a folder with local not managed files
+    // keeps them (the swap moves them over).
+    write(
+        &lib(&b),
+        &[("Loops/mine.wav", b"m"), ("Field/wind.wav", b"w")],
+    );
+    write(&lib(&a), &[("Keys/k2.wav", b"k2")]);
+    settle();
+    a.sync();
+    b.sync();
+    let tb = tree(&lib(&b));
+    assert!(tb.contains_key("Keys/k2.wav"));
+    assert_eq!(
+        tb.get("Loops/mine.wav").map(|v| v.as_slice()),
+        Some(&b"m"[..])
+    );
+    assert_eq!(
+        tb.get("Field/wind.wav").map(|v| v.as_slice()),
+        Some(&b"w"[..])
+    );
+    assert!(!lib(&b).join(".niruvault/kept").exists());
+    assert!(tree(&lib(&a)).contains_key("Field/rain.wav"));
+    // A bad exclude is refused.
+    let p = a.home.join("config/config.toml");
+    let t = fs::read_to_string(&p).unwrap();
+    fs::write(
+        &p,
+        t.replace("exclude = [\"Loops/\"]", "exclude = [\"../x\"]"),
+    )
+    .unwrap();
+    assert!(!a.run(&["status"]).status.success());
 }

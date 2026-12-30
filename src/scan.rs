@@ -139,6 +139,11 @@ fn walk(
             continue;
         };
         let ft = md.file_type();
+        // Not managed here at all: not walked, not synced, not carried.
+        if rules.pruned(&r) {
+            any = true;
+            continue;
+        }
         if rules.ignored(&r, ft.is_dir()) {
             if ft.is_file() {
                 s.ignored.push(r);

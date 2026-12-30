@@ -25,6 +25,10 @@ pub const DEFAULTS: &[&str] = &[
 #[derive(Clone, Debug, Default)]
 pub struct Rules {
     pats: Vec<Pat>,
+    /// Folders (or files) of the project NIRUVAULT does not manage at all,
+    /// relative paths: the scan never enters them, and they are neither
+    /// synced nor carried, nor counted as deleted (see `Engine::kept`).
+    pruned: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -71,6 +75,19 @@ impl Rules {
         }
     }
 
+    /// A path inside the project that is not managed (`exclude_paths`).
+    pub fn add_pruned(&mut self, rel: &str) {
+        let rel = rel.trim_matches('/');
+        if !rel.is_empty() && !self.pruned.iter().any(|p| p == rel) {
+            self.pruned.push(rel.to_string());
+        }
+    }
+
+    /// Whether `rel` is a not managed path or inside one (exact names).
+    pub fn pruned(&self, rel: &str) -> bool {
+        self.pruned.iter().any(|p| under(rel, p))
+    }
+
     /// Whether `rel` (relative, '/' separated) is left out.
     pub fn ignored(&self, rel: &str, is_dir: bool) -> bool {
         let lower = rel.to_ascii_lowercase();
@@ -84,6 +101,14 @@ impl Rules {
                 }
         })
     }
+}
+
+/// `rel` is `prefix` or a path inside it.
+pub fn under(rel: &str, prefix: &str) -> bool {
+    rel == prefix
+        || (rel.len() > prefix.len()
+            && rel.starts_with(prefix)
+            && rel.as_bytes()[prefix.len()] == b'/')
 }
 
 /// `*` (any run, not across '/') and `?` (one character).
@@ -134,6 +159,18 @@ mod tests {
         assert!(!r.ignored("Media/ÅÄÖ take 1.wav", false));
         assert!(!r.ignored("_Peaks", false));
         assert!(!Rules::new(true).ignored("TEST.RPP-bak", false));
+    }
+
+    #[test]
+    fn pruned_paths_are_exact_prefixes() {
+        let mut r = Rules::new(false);
+        r.add_pruned("NIRU Drum Samples/");
+        assert!(r.pruned("NIRU Drum Samples"));
+        assert!(r.pruned("NIRU Drum Samples/P/kick.wav"));
+        assert!(!r.pruned("NIRU Drum Samples 2/kick.wav"));
+        assert!(!r.pruned("other/NIRU Drum Samples/kick.wav"));
+        assert!(!r.pruned("niru drum samples"));
+        assert!(!r.ignored("NIRU Drum Samples", true));
     }
 
     #[test]

@@ -23,12 +23,79 @@ pub struct Root {
     pub name: String,
     pub path: String,
     pub kind: RootKind,
+    /// Libraries only: folders (or files) inside, relative paths, that
+    /// NIRUVAULT does not manage at all. Their files are not sent or
+    /// fetched, are never deleted anywhere, and what the vault already
+    /// holds of them stays there unchanged as history.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
 }
 
 impl Root {
     pub fn dir(&self) -> PathBuf {
         expand(&self.path)
     }
+}
+
+/// Where `nirux samples` keeps its collections when samples.toml does not
+/// say otherwise. Known here as well so the exclusion holds even before
+/// that file exists or when it cannot be read.
+pub const NIRUX_SAMPLES_DEFAULTS: &[(&str, &str)] = &[
+    (
+        "NIRU Drum Samples",
+        "~/Music/Drum-machines/NIRU Drum Samples",
+    ),
+    ("NIRU Instruments", "~/Music/Instruments/NIRU Instruments"),
+];
+
+/// The folders `nirux samples` manages on this computer: the built-in
+/// defaults, plus every collection of `~/.config/nirux/samples.toml`
+/// (`[samples] collections` and `[samples.local]`). A collection without a
+/// `[samples.local]` entry is in ~/Music/NAME, as nirux samples does it.
+pub fn nirux_sample_dirs() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = NIRUX_SAMPLES_DEFAULTS
+        .iter()
+        .map(|(_, p)| expand(p))
+        .collect();
+    let file = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".config"))
+        .join("nirux/samples.toml");
+    if let Ok(text) = std::fs::read_to_string(file) {
+        out.extend(sample_dirs_from(&text));
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn sample_dirs_from(text: &str) -> Vec<PathBuf> {
+    let Ok(v) = text.parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    let Some(s) = v.get("samples").and_then(|s| s.as_table()) else {
+        return Vec::new();
+    };
+    let local = s.get("local").and_then(|l| l.as_table());
+    let mut out = Vec::new();
+    if let Some(l) = local {
+        for p in l.values().filter_map(|p| p.as_str()) {
+            out.push(expand(p));
+        }
+    }
+    if let Some(cs) = s.get("collections").and_then(|c| c.as_array()) {
+        for c in cs.iter().filter_map(|c| c.as_str()) {
+            if c.is_empty() || c.contains('/') || local.is_some_and(|l| l.contains_key(c)) {
+                continue;
+            }
+            match NIRUX_SAMPLES_DEFAULTS.iter().find(|(n, _)| *n == c) {
+                Some((_, p)) => out.push(expand(p)),
+                None => out.push(home().join("Music").join(c)),
+            }
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -72,6 +139,10 @@ pub struct Config {
     /// This computer's name in the vault (default: the host name).
     #[serde(default)]
     pub host: String,
+    /// Leave the folders `nirux samples` manages out of every library they
+    /// are in (see `nirux_sample_dirs`).
+    #[serde(default = "yes")]
+    pub nirux_samples: bool,
 }
 
 pub const DEFAULT_COMMAND: &str = ".local/bin/niruvault serve --store /srv/vault";
@@ -91,27 +162,32 @@ impl Default for Config {
                     name: "reaper".into(),
                     path: "~/Music/Reaper-projects".into(),
                     kind: RootKind::Reaper,
+                    exclude: vec![],
                 },
                 Root {
                     name: "nirudaw".into(),
                     path: "~/Music/NIRUDAW".into(),
                     kind: RootKind::Nirudaw,
+                    exclude: vec![],
                 },
                 Root {
                     name: "drum-machines".into(),
                     path: "~/Music/Drum-machines".into(),
                     kind: RootKind::Library,
+                    exclude: vec![],
                 },
                 Root {
                     name: "samples".into(),
                     path: "~/Music/Samples".into(),
                     kind: RootKind::Library,
+                    exclude: vec![],
                 },
             ],
             quiet_seconds: 20,
             sync_rpp_bak: false,
             pull_new: true,
             host: String::new(),
+            nirux_samples: true,
         }
     }
 }
@@ -157,6 +233,21 @@ impl Config {
                     "root name {:?} must be unique, without '/'",
                     r.name
                 ));
+            }
+            for x in &r.exclude {
+                let x = x.trim_matches('/');
+                if r.kind != RootKind::Library {
+                    return Err(format!(
+                        "root {:?}: exclude works on libraries only",
+                        r.name
+                    ));
+                }
+                if x.is_empty() || !crate::manifest::safe_rel(x) {
+                    return Err(format!(
+                        "root {:?}: exclude {x:?} must be a path inside the library",
+                        r.name
+                    ));
+                }
             }
         }
         if self.enabled && self.server().is_none() {
@@ -226,5 +317,36 @@ mod tests {
         assert!(c.check().is_ok());
         let bad: Config = toml::from_str("enabled = true\nserver = \"y\"\n").unwrap();
         assert!(bad.check().is_err());
+    }
+
+    #[test]
+    fn nirux_sample_folders_come_from_samples_toml() {
+        let home = crate::util::home();
+        let d = sample_dirs_from(
+            "[samples]\ncollections = [\"NIRU Drum Samples\", \"Field\", \"Pads\", \"a/b\"]\n\n[samples.local]\n\"Field\" = \"~/Audio/Field\"\n",
+        );
+        assert!(d.contains(&home.join("Music/Drum-machines/NIRU Drum Samples")));
+        assert!(d.contains(&home.join("Audio/Field")));
+        assert!(d.contains(&home.join("Music/Pads")));
+        assert_eq!(d.len(), 3);
+        assert!(sample_dirs_from("not toml [").is_empty());
+        assert!(sample_dirs_from("[other]\nx = 1\n").is_empty());
+    }
+
+    #[test]
+    fn exclude_is_for_libraries_and_stays_inside() {
+        let mut c = Config::default();
+        c.roots[2].exclude = vec!["NIRU Drum Samples/".into()];
+        assert!(c.check().is_ok());
+        c.roots[2].exclude = vec!["../x".into()];
+        assert!(c.check().is_err());
+        c.roots[2].exclude = vec![];
+        c.roots[0].exclude = vec!["x".into()];
+        assert!(c.check().is_err());
+        let t = toml::to_string(&Config::default()).unwrap();
+        assert!(
+            !t.contains("exclude"),
+            "no empty exclude lists in saved configs"
+        );
     }
 }

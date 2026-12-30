@@ -22,12 +22,99 @@ pub fn stage_root(root: &Path) -> PathBuf {
 }
 
 /// Remove stages a killed run left behind (never live folders).
+/// A stage that still holds not managed folders (a run killed between the
+/// swap and moving them back) is never deleted: its `.keep` note names the
+/// project, the folders go back there, or the stage is kept in
+/// `.niruvault/kept/`.
 pub fn clean_stages(root: &Path) {
-    if let Ok(rd) = fs::read_dir(stage_root(root)) {
+    let sr = stage_root(root);
+    let Ok(rd) = fs::read_dir(&sr) else { return };
+    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for p in entries {
+        if p.extension().is_some_and(|x| x == "keep") {
+            continue;
+        }
+        let note = keep_note(&p);
+        if let Ok(text) = fs::read_to_string(&note) {
+            let mut lines = text.lines();
+            let target = PathBuf::from(lines.next().unwrap_or(""));
+            let keep: Vec<String> = lines.map(str::to_string).collect();
+            if !target.as_os_str().is_empty() && !keep.is_empty() {
+                let _ = settle_kept(&p, &target, &keep);
+                let _ = fs::remove_file(&note);
+                continue;
+            }
+        }
+        let _ = fs::remove_dir_all(&p);
+    }
+    // Notes whose stage is gone.
+    if let Ok(rd) = fs::read_dir(&sr) {
         for e in rd.flatten() {
-            let _ = fs::remove_dir_all(e.path());
+            let p = e.path();
+            if p.extension().is_some_and(|x| x == "keep") && !p.with_extension("").exists() {
+                let _ = fs::remove_file(p);
+            }
         }
     }
+}
+
+fn keep_note(stage: &Path) -> PathBuf {
+    let mut s = stage.as_os_str().to_owned();
+    s.push(".keep");
+    PathBuf::from(s)
+}
+
+/// Move what `from` holds at `rel` to `to` at `rel`: a rename when `to`
+/// has nothing there, else entry by entry into a folder that appeared in
+/// the meantime. Nothing is ever overwritten or deleted; what cannot move
+/// stays in `from`.
+fn move_back(from: &Path, to: &Path) -> io::Result<()> {
+    let Ok(md) = fs::symlink_metadata(from) else {
+        return Ok(());
+    };
+    if fs::symlink_metadata(to).is_err() {
+        if let Some(p) = to.parent() {
+            fs::create_dir_all(p)?;
+        }
+        return fs::rename(from, to);
+    }
+    let to_is_dir = fs::symlink_metadata(to)
+        .map(|m| m.is_dir())
+        .unwrap_or(false);
+    if md.is_dir() && to_is_dir {
+        for e in fs::read_dir(from)?.flatten() {
+            move_back(&e.path(), &to.join(e.file_name()))?;
+        }
+        // Empty now (everything moved): only then is the folder removed.
+        let _ = fs::remove_dir(from);
+    }
+    Ok(())
+}
+
+/// After the swap: the not managed paths go from the old folder (now in
+/// `stage`) back into `target`. Then the stage is deleted, unless any of
+/// them is still in it: then it is kept in `.niruvault/kept/` and the
+/// answer says where.
+pub fn settle_kept(stage: &Path, target: &Path, keep: &[String]) -> io::Result<Option<PathBuf>> {
+    for rel in keep {
+        move_back(&stage.join(rel), &target.join(rel))?;
+    }
+    let left = keep
+        .iter()
+        .any(|rel| fs::symlink_metadata(stage.join(rel)).is_ok());
+    if !left {
+        fs::remove_dir_all(stage)?;
+        return Ok(None);
+    }
+    let sr = stage
+        .parent()
+        .ok_or_else(|| io::Error::other("stage without a parent"))?;
+    let kept = sr.parent().unwrap_or(sr).join("kept");
+    fs::create_dir_all(&kept)?;
+    let dst = kept.join(stage.file_name().unwrap_or_default());
+    fs::rename(stage, &dst)?;
+    Ok(Some(dst))
 }
 
 /// renameat2 through the raw system call (musl has no wrapper).
@@ -123,6 +210,10 @@ pub struct Plan<'a> {
     pub current: Option<&'a Manifest>,
     /// Cache files in the current folder to carry over (relative paths).
     pub carry: &'a [String],
+    /// Paths inside the folder NIRUVAULT does not manage: never written
+    /// from the version, and moved (renamed, never copied) from the old
+    /// folder into the new one right after the swap.
+    pub keep: &'a [String],
     /// Any local file with this content (a whole-file hash), to copy
     /// instead of downloading.
     pub local_copy: &'a dyn Fn(&Hash) -> Option<PathBuf>,
@@ -170,9 +261,31 @@ pub fn materialize(
         ));
     }
     if plan.target.exists() {
+        let note = keep_note(&stage);
+        if !plan.keep.is_empty() {
+            // Written before the swap: a run killed right after it still
+            // knows where the not managed folders belong.
+            let mut text = plan.target.to_string_lossy().into_owned();
+            for k in plan.keep {
+                text.push('\n');
+                text.push_str(k);
+            }
+            fs::write(&note, text)?;
+        }
         exchange(&stage, &plan.target)?;
         // The stage now holds the old folder.
-        fs::remove_dir_all(&stage)?;
+        if plan.keep.is_empty() {
+            fs::remove_dir_all(&stage)?;
+        } else {
+            let kept = settle_kept(&stage, &plan.target, plan.keep)?;
+            let _ = fs::remove_file(&note);
+            if let Some(k) = kept {
+                return Err(io::Error::other(format!(
+                    "a folder NIRUVAULT does not manage appeared during the swap; the old one is kept in {}",
+                    k.display()
+                )));
+            }
+        }
     } else {
         rename_new(&stage, &plan.target)?;
     }
@@ -224,6 +337,10 @@ fn build(
     }
     let mut later: Vec<(PathBuf, &crate::manifest::Entry)> = Vec::new();
     for e in &plan.version.files {
+        // Not managed here: never written from the vault.
+        if plan.keep.iter().any(|k| crate::ignore::under(&e.path, k)) {
+            continue;
+        }
         let dst = stage.join(&e.path);
         if let Some(p) = dst.parent() {
             fs::create_dir_all(p)?;
@@ -284,6 +401,9 @@ fn build(
     }
     // Cache files (peaks) come along so the DAW does not rebuild them.
     for rel in plan.carry {
+        if plan.keep.iter().any(|k| crate::ignore::under(rel, k)) {
+            continue;
+        }
         let dst = stage.join(rel);
         if dst.exists() || fs::symlink_metadata(&dst).is_ok() {
             continue;
@@ -385,6 +505,7 @@ mod tests {
             version: &new,
             current: Some(&cur),
             carry: &carry,
+            keep: &[],
             local_copy: &none,
         };
         let mut fetched = 0;
@@ -432,6 +553,7 @@ mod tests {
             version: &new,
             current: None,
             carry: &[],
+            keep: &[],
             local_copy: &none,
         };
         let r = materialize(
@@ -451,5 +573,43 @@ mod tests {
         assert_eq!(fs::read(p.join("a")).unwrap(), b"old");
         assert!(fs::read_dir(stage_root(&d)).unwrap().next().is_none());
         let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn not_managed_folders_move_back_and_are_never_deleted() {
+        let d = crate::util::test_dir("keep");
+        let target = d.join("lib");
+        let stage = stage_root(&d).join("1-2");
+        // After the swap: the old folder (in the stage) holds the samples.
+        fs::create_dir_all(stage.join("NIRU/P")).unwrap();
+        fs::write(stage.join("NIRU/P/k.wav"), b"k").unwrap();
+        fs::write(stage.join("old.wav"), b"o").unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("new.wav"), b"n").unwrap();
+        let keep = vec!["NIRU".to_string()];
+        assert_eq!(settle_kept(&stage, &target, &keep).unwrap(), None);
+        assert_eq!(fs::read(target.join("NIRU/P/k.wav")).unwrap(), b"k");
+        assert!(!stage.exists());
+        // A folder of that name appeared in between: merged in, nothing
+        // overwritten, what cannot move is kept aside.
+        fs::create_dir_all(stage.join("NIRU/P")).unwrap();
+        fs::write(stage.join("NIRU/P/k.wav"), b"other").unwrap();
+        fs::write(stage.join("NIRU/P/s.wav"), b"s").unwrap();
+        let kept = settle_kept(&stage, &target, &keep).unwrap().unwrap();
+        assert_eq!(fs::read(target.join("NIRU/P/k.wav")).unwrap(), b"k");
+        assert_eq!(fs::read(target.join("NIRU/P/s.wav")).unwrap(), b"s");
+        assert_eq!(fs::read(kept.join("NIRU/P/k.wav")).unwrap(), b"other");
+        // A run killed between the swap and moving back: the next clean
+        // finds the note and moves the folder home instead of deleting it.
+        fs::remove_dir_all(target.join("NIRU")).unwrap();
+        let stage = stage_root(&d).join("3-4");
+        fs::create_dir_all(stage.join("NIRU/P")).unwrap();
+        fs::write(stage.join("NIRU/P/k.wav"), b"k").unwrap();
+        fs::write(keep_note(&stage), format!("{}\nNIRU", target.display())).unwrap();
+        let junk = stage_root(&d).join("5-6");
+        fs::create_dir_all(&junk).unwrap();
+        clean_stages(&d);
+        assert_eq!(fs::read(target.join("NIRU/P/k.wav")).unwrap(), b"k");
+        assert!(!stage.exists() && !keep_note(&stage).exists() && !junk.exists());
     }
 }
