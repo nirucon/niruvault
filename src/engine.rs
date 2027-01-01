@@ -223,6 +223,7 @@ impl Engine {
         let rules = Rules::new(cfg.sync_rpp_bak);
         let host = cfg.host();
         let quiet_ns = cfg.quiet_seconds as i64 * 1_000_000_000;
+        let cfg = cfg.with_userlib();
         Engine {
             cfg,
             host,
@@ -476,6 +477,10 @@ impl Engine {
         let mut ids: BTreeSet<String> = self.local_places().into_iter().map(|p| p.id).collect();
         ids.extend(self.state.projects.keys().cloned());
         ids.extend(self.heads.keys().cloned());
+        if self.userlib_on() {
+            // Looked at every time: its files are exported before the scan.
+            ids.insert(crate::userlib::ID.to_string());
+        }
         ids.retain(|id| self.place(id).is_some());
         ids
     }
@@ -550,11 +555,11 @@ impl Engine {
         let _ = write_atomic(&cp, &serde_json::to_vec(&cache).unwrap_or_default());
     }
 
-    fn ps(&mut self, id: &str) -> &mut ProjState {
+    pub(crate) fn ps(&mut self, id: &str) -> &mut ProjState {
         self.state.projects.entry(id.to_string()).or_default()
     }
 
-    fn set_status(&mut self, id: &str, status: &str, detail: impl Into<String>) {
+    pub(crate) fn set_status(&mut self, id: &str, status: &str, detail: impl Into<String>) {
         let p = self.ps(id);
         p.status = status.into();
         p.detail = detail.into();
@@ -632,6 +637,10 @@ impl Engine {
         let local: BTreeSet<String> = self.local_places().into_iter().map(|p| p.id).collect();
         let mut held = BTreeMap::new();
         for r in &self.cfg.roots {
+            if r.name == crate::userlib::ID {
+                // Its mirror is rebuilt from NIRUDAW's files when it goes.
+                continue;
+            }
             let based: Vec<&String> = self
                 .state
                 .projects
@@ -684,7 +693,11 @@ impl Engine {
         let Some(place) = self.place(id) else {
             return Ok(());
         };
-        let r = self.sync_place(&place, mode);
+        let r = if place.id == crate::userlib::ID {
+            self.sync_userlib(&place, mode)
+        } else {
+            self.sync_place(&place, mode)
+        };
         let keep = self.kept(&place.root);
         if let Some(p) = self.state.projects.get_mut(id) {
             // Forgotten only once in sync: until then it is merged in.
@@ -730,7 +743,7 @@ impl Engine {
         r
     }
 
-    fn sync_place(&mut self, place: &Place, mode: Mode) -> io::Result<()> {
+    pub(crate) fn sync_place(&mut self, place: &Place, mode: Mode) -> io::Result<()> {
         let id = place.id.clone();
         let library = place.root.kind == RootKind::Library;
         let keep = self.kept(&place.root);
@@ -746,8 +759,15 @@ impl Engine {
             return Ok(());
         }
         // Scan.
+        // The library's mirror is written by the export just before: its
+        // quiet time was NIRUDAW's files'.
+        let quiet = if id == crate::userlib::ID {
+            0
+        } else {
+            self.quiet_ns
+        };
         let scan = if exists {
-            Some(self.scan(place, self.quiet_ns)?)
+            Some(self.scan(place, quiet)?)
         } else {
             None
         };
@@ -1405,37 +1425,35 @@ impl Engine {
         let theirs = self.manifest(&head)?;
         // What is not managed here is left out of the merge (so it is never
         // a deletion) and comes back from the head as it is.
-        let files = manifest::merge(&managed(base, &keep), &s.manifest, &managed(&theirs, &keep));
+        let (bm, tm) = (managed(base, &keep), managed(&theirs, &keep));
+        let files = manifest::merge(&bm, &s.manifest, &tm);
         let files = with_kept(files, Some(&theirs), &keep);
         let mut m = Manifest::new(&id, &self.host, now(), files);
-        let v = if m.same_content(&theirs) {
+        let mut v = if m.same_content(&theirs) {
             head
         } else {
             m.parent = Some(head);
             // Only my files need uploading; theirs are on the server.
             self.upload(place, &s.manifest)?;
-            let host = self.host.clone();
-            let bytes = m.to_bytes();
-            let r = self
-                .conn()
-                .and_then(|c| c.commit(&id, Some(head), "commit", &host, "merge", None, &bytes));
-            match self.net(r)? {
-                Ok(v) => {
-                    fs::create_dir_all(manifests_dir())?;
-                    write_atomic(&manifests_dir().join(v.hex()), &bytes)?;
-                    self.say(format!("{id}: merged with the vault's newer files"));
-                    if let Ok(h) = self.conn().and_then(|c| c.heads()) {
-                        self.set_heads(h);
-                    }
-                    v
-                }
-                Err(_) => {
-                    return Err(io::Error::other(
-                        "the library changed again during the merge; trying again",
-                    ))
-                }
-            }
+            let v = self.commit_merge(&id, head, &m, "merge")?;
+            self.say(format!("{id}: merged with the vault's newer files"));
+            v
         };
+        // The NIRUDAW library: where both sides changed an item, the newer
+        // change wins. Mine went in first (above), so it is in the history.
+        if id == crate::userlib::ID {
+            let files = with_kept(
+                manifest::merge_newest(&bm, &s.manifest, &tm),
+                Some(&theirs),
+                &keep,
+            );
+            let mut n = Manifest::new(&id, &self.host, now(), files);
+            if !n.same_content(&m) {
+                n.parent = Some(v);
+                v = self.commit_merge(&id, v, &n, "merge: the newest change of each item")?;
+                m = n;
+            }
+        }
         if managed(&m, &keep).same_content(&s.manifest) {
             self.ps(&id).base = Some(v);
             self.set_status(&id, "in-sync", "");
@@ -1443,6 +1461,34 @@ impl Engine {
         }
         let h = self.heads.get(&id).cloned();
         self.pull(place, v, Some(s), h.as_ref())
+    }
+
+    /// Commit a merged version on `expected`; the new head.
+    fn commit_merge(
+        &mut self,
+        id: &str,
+        expected: Hash,
+        m: &Manifest,
+        msg: &str,
+    ) -> io::Result<Hash> {
+        let host = self.host.clone();
+        let bytes = m.to_bytes();
+        let r = self
+            .conn()
+            .and_then(|c| c.commit(id, Some(expected), "commit", &host, msg, None, &bytes));
+        match self.net(r)? {
+            Ok(v) => {
+                fs::create_dir_all(manifests_dir())?;
+                write_atomic(&manifests_dir().join(v.hex()), &bytes)?;
+                if let Ok(h) = self.conn().and_then(|c| c.heads()) {
+                    self.set_heads(h);
+                }
+                Ok(v)
+            }
+            Err(_) => Err(io::Error::other(
+                "the library changed again during the merge; trying again",
+            )),
+        }
     }
 
     // ---- what the owner does ----
@@ -1592,16 +1638,44 @@ impl Engine {
     /// Make an old version the newest again, and fetch it here when this
     /// computer has no unsent changes.
     pub fn restore(&mut self, id: &str, version: &str) -> io::Result<String> {
-        let r = self.restore_inner(id, version);
+        self.restore_path(id, version, None)
+    }
+
+    /// Restore `version`, or only the files under `only` in it (a library:
+    /// one item, the rest stays as the newest version has it).
+    pub fn restore_path(
+        &mut self,
+        id: &str,
+        version: &str,
+        only: Option<&str>,
+    ) -> io::Result<String> {
+        let lib = id == crate::userlib::ID;
+        if lib {
+            // What changed in NIRUDAW here goes in first, so nothing is lost.
+            self.refresh_heads()?;
+            self.sync_one(id, Mode::Both)?;
+        }
+        let r = self.restore_inner(id, version, only);
+        if lib && r.is_ok() {
+            self.userlib_apply(None);
+        }
         self.set_transfer(None);
         let _ = self.state.save();
         r
     }
 
-    fn restore_inner(&mut self, id: &str, version: &str) -> io::Result<String> {
+    fn restore_inner(&mut self, id: &str, version: &str, only: Option<&str>) -> io::Result<String> {
         let place = self
             .place(id)
             .ok_or_else(|| io::Error::other("no such project"))?;
+        let only = only
+            .map(|o| o.trim_matches('/').to_string())
+            .filter(|o| !o.is_empty());
+        if only.is_some() && place.root.kind != RootKind::Library {
+            return Err(io::Error::other(
+                "one file at a time works for libraries; a project comes back whole",
+            ));
+        }
         let r = self.conn().and_then(|c| c.log(id));
         let log = self.net(r)?;
         let v = log
@@ -1632,7 +1706,30 @@ impl Engine {
             Some(h) if !keep.is_empty() => Some(self.manifest(&h)?),
             _ => None,
         };
-        let files = with_kept(old.files.clone(), current.as_ref().or(Some(&old)), &keep);
+        let mut files = with_kept(old.files.clone(), current.as_ref().or(Some(&old)), &keep);
+        if let Some(o) = &only {
+            // The newest version, with only these files as `version` had them.
+            let head = match server_head {
+                Some(h) => self.manifest(&h)?,
+                None => old.clone(),
+            };
+            let inside = |p: &str| crate::ignore::under(p, o);
+            if !old
+                .files
+                .iter()
+                .chain(head.files.iter())
+                .any(|e| inside(&e.path))
+            {
+                return Err(io::Error::other(format!("{o} is in neither version")));
+            }
+            files = head
+                .files
+                .iter()
+                .filter(|e| !inside(&e.path))
+                .chain(old.files.iter().filter(|e| inside(&e.path)))
+                .cloned()
+                .collect();
+        }
         let mut m = Manifest::new(id, &self.host, now(), files);
         m.parent = server_head;
         let bytes = m.to_bytes();
@@ -1643,7 +1740,10 @@ impl Engine {
                 server_head,
                 "restore",
                 &host,
-                &format!("restore {}", v.short()),
+                &match &only {
+                    Some(o) => format!("restore {o} from {}", v.short()),
+                    None => format!("restore {}", v.short()),
+                },
                 None,
                 &bytes,
             )
@@ -1821,6 +1921,10 @@ impl Engine {
             let Some(place) = self.place(&id) else {
                 continue;
             };
+            if id == crate::userlib::ID && !place.path.exists() && !self.heads.contains_key(&id) {
+                // No NIRUDAW library anywhere yet.
+                continue;
+            }
             let p = self.state.projects.get(&id).cloned().unwrap_or_default();
             let h = self.heads.get(&id).cloned();
             let mut status = if p.status.is_empty() {
@@ -1855,7 +1959,11 @@ impl Engine {
             projects.push(ViewProject {
                 id: id.clone(),
                 root: place.root.name.clone(),
-                name: place.name.clone(),
+                name: if id == crate::userlib::ID {
+                    crate::userlib::NAME.into()
+                } else {
+                    place.name.clone()
+                },
                 kind: if place.root.kind == RootKind::Library {
                     "library".into()
                 } else {
@@ -1932,6 +2040,7 @@ impl Engine {
             skipped: self.skipped_folders.clone(),
             messages: self.messages.clone(),
             projects,
+            library: self.userlib_view(),
         }
     }
 }
@@ -1998,6 +2107,9 @@ pub struct View {
     #[serde(default)]
     pub messages: Vec<String>,
     pub projects: Vec<ViewProject>,
+    /// The NIRUDAW library (None while NIRUVAULT is off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library: Option<crate::userlib::LibraryView>,
 }
 
 pub fn is_network(e: &io::Error) -> bool {

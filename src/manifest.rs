@@ -280,8 +280,12 @@ pub fn merge(base: &Manifest, mine: &Manifest, theirs: &Manifest) -> Vec<Entry> 
             out.remove(p);
         }
     }
-    // A folder entry is only needed for empty folders: drop dir entries
-    // that now hold something.
+    tidy(out)
+}
+
+/// A folder entry is only needed for empty folders: drop dir entries that
+/// now hold something.
+fn tidy(mut out: BTreeMap<String, Entry>) -> Vec<Entry> {
     let paths: Vec<String> = out.keys().cloned().collect();
     out.retain(|p, e| {
         e.kind != Kind::Dir
@@ -290,6 +294,27 @@ pub fn merge(base: &Manifest, mine: &Manifest, theirs: &Manifest) -> Vec<Entry> 
             })
     });
     out.into_values().collect()
+}
+
+/// As [`merge`], but when both sides changed one file, the one changed
+/// last (its time) wins. The NIRUDAW library merges this way; the engine
+/// commits `merge`'s result first, so the losing side is in the history.
+pub fn merge_newest(base: &Manifest, mine: &Manifest, theirs: &Manifest) -> Vec<Entry> {
+    let mut out: BTreeMap<String, Entry> = merge(base, mine, theirs)
+        .into_iter()
+        .map(|e| (e.path.clone(), e))
+        .collect();
+    let d = diff(base, mine);
+    for (p, _) in d.added.iter().chain(d.changed.iter()) {
+        let (Some(me), Some(t)) = (mine.get(p), theirs.get(p)) else {
+            continue;
+        };
+        let changed_there = base.get(p).map(|b| !b.same_content(t)).unwrap_or(true);
+        if changed_there && !me.same_content(t) && t.mtime > me.mtime {
+            out.insert(p.clone(), t.clone());
+        }
+    }
+    tidy(out)
 }
 
 #[cfg(test)]
@@ -361,5 +386,44 @@ mod tests {
         assert_eq!(names, vec!["k.wav", "m.wav", "s.wav", "t.wav", "x.wav"]);
         assert_eq!(m.get("k.wav").unwrap().hash, Some(Hash::of(b"1b")));
         assert_eq!(m.get("x.wav").unwrap().hash, Some(Hash::of(b"3d")));
+    }
+
+    #[test]
+    fn the_newest_change_of_a_file_wins_in_merge_newest() {
+        let at = |p: &str, c: &str, t: i64| {
+            Entry::file(p, c.len() as u64, t, false, Hash::of(c.as_bytes()), vec![])
+        };
+        let base = Manifest::new("l", "a", 0, vec![at("a", "1", 1), at("b", "1", 1)]);
+        let mine = Manifest::new("l", "a", 0, vec![at("a", "mine", 50), at("b", "mine", 50)]);
+        let theirs = Manifest::new(
+            "l",
+            "b",
+            0,
+            vec![
+                at("a", "theirs", 90),
+                at("b", "theirs", 10),
+                at("c", "new", 5),
+            ],
+        );
+        let m = Manifest::new("l", "a", 0, merge_newest(&base, &mine, &theirs));
+        assert_eq!(
+            m.get("a").unwrap().hash,
+            Some(Hash::of(b"theirs")),
+            "theirs is newer"
+        );
+        assert_eq!(
+            m.get("b").unwrap().hash,
+            Some(Hash::of(b"mine")),
+            "mine is newer"
+        );
+        assert!(m.get("c").is_some());
+        // Plain merge: mine wins both.
+        let p = Manifest::new("l", "a", 0, merge(&base, &mine, &theirs));
+        assert_eq!(p.get("a").unwrap().hash, Some(Hash::of(b"mine")));
+        // First time (no base): the same rule per file.
+        let none = Manifest::new("l", "a", 0, vec![]);
+        let f = Manifest::new("l", "a", 0, merge_newest(&none, &mine, &theirs));
+        assert_eq!(f.get("a").unwrap().hash, Some(Hash::of(b"theirs")));
+        assert_eq!(f.get("b").unwrap().hash, Some(Hash::of(b"mine")));
     }
 }

@@ -143,6 +143,15 @@ pub struct Config {
     /// are in (see `nirux_sample_dirs`).
     #[serde(default = "yes")]
     pub nirux_samples: bool,
+    /// Keep NIRUDAW's user library (presets, templates, phrases, saved
+    /// kits, keys, desk settings) the same on every computer (see
+    /// `userlib`). On unless turned off (`niruvault library off`).
+    #[serde(default = "yes")]
+    pub nirudaw_library: bool,
+    /// Where first-time backups go (`SSH:DIR`, or `local:DIR` for a folder
+    /// here). Empty: the server's `/srv/archive/daw-preimport`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub backup: String,
 }
 
 pub const DEFAULT_COMMAND: &str = ".local/bin/niruvault serve --store /srv/vault";
@@ -188,6 +197,8 @@ impl Default for Config {
             pull_new: true,
             host: String::new(),
             nirux_samples: true,
+            nirudaw_library: true,
+            backup: String::new(),
         }
     }
 }
@@ -292,6 +303,21 @@ impl Config {
     pub fn root(&self, name: &str) -> Option<&Root> {
         self.roots.iter().find(|r| r.name == name)
     }
+
+    /// The roots the engine works on: the configured ones, plus the
+    /// NIRUDAW library's mirror when that is on (never written to the
+    /// config file).
+    pub fn with_userlib(mut self) -> Config {
+        if self.nirudaw_library && self.root(crate::userlib::ID).is_none() {
+            self.roots.push(Root {
+                name: crate::userlib::ID.into(),
+                path: crate::userlib::mirror_dir().to_string_lossy().to_string(),
+                kind: RootKind::Library,
+                exclude: vec![],
+            });
+        }
+        self
+    }
 }
 
 #[cfg(test)]
@@ -314,6 +340,7 @@ mod tests {
         let c: Config = toml::from_str("enabled = true\nserver = \"x\"\n[[servers]]\nname=\"x\"\nssh=\"local\"\ncommand=\"true\"\n").unwrap();
         assert_eq!(c.quiet_seconds, 20);
         assert!(c.pull_new);
+        assert!(c.nirudaw_library, "the NIRUDAW library is on by default");
         assert!(c.check().is_ok());
         let bad: Config = toml::from_str("enabled = true\nserver = \"y\"\n").unwrap();
         assert!(bad.check().is_err());

@@ -85,6 +85,8 @@ impl Host {
             .env("NIRUVAULT_STATE", self.home.join("state"))
             .env("NIRUVAULT_RUNTIME", self.home.join("run"))
             .env("NIRUVAULT_HOST", &self.name)
+            .env("XDG_DATA_HOME", self.home.join(".local/share"))
+            .env_remove("NIRUDAW_CONFIG")
             .env_remove("DISPLAY");
         c
     }
@@ -267,4 +269,73 @@ fn the_agent_is_alone_and_the_command_line_works_without_it() {
     let b = v.host("void3");
     let o = b.ok(&["open", "/nowhere/x.RPP", "--json"]);
     assert!(o.contains("no-agent"), "{o}");
+}
+
+#[test]
+fn agents_carry_the_nirudaw_library_and_never_write_while_it_runs() {
+    let v = Vault::new("library");
+    let a = v.host("othala");
+    let b = v.host("void3");
+    let cfg = |h: &Host, rel: &str| h.home.join(".config/nirudaw").join(rel);
+    write(
+        &a.home.join(".config/nirudaw"),
+        &[("strips/LEAD.json", b"{\"name\":\"LEAD\"}")],
+    );
+    // On void3 a stand-in NIRUDAW (its own process name, so nothing else
+    // running here counts).
+    let daw = format!("nvag{}", std::process::id() % 100_000);
+    let fake = b.home.join("bin").join(&daw);
+    fs::create_dir_all(fake.parent().unwrap()).unwrap();
+    fs::write(&fake, "#!/bin/sh\nsleep 120\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let _aa = start(&a);
+    let _ab = Agent(
+        b.cmd(&["agent"])
+            .env("NIRUVAULT_NIRUDAW_COMM", &daw)
+            .spawn()
+            .unwrap(),
+    );
+    let t = wait_for("the strip on void3", 40, || {
+        cfg(&b, "strips/LEAD.json").exists()
+    });
+    eprintln!("first library copy after {t:.1} s");
+    // A phrase saved in NIRUDAW on othala: the agent sees it by itself.
+    fs::write(
+        cfg(&a, "drum-phrases.json"),
+        b"[{\"name\":\"PHRASE 1\",\"beats\":4.0,\"hits\":[]}]",
+    )
+    .unwrap();
+    let t = wait_for("the phrase on void3", 40, || {
+        fs::read_to_string(cfg(&b, "drum-phrases.json"))
+            .map(|t| t.contains("PHRASE 1"))
+            .unwrap_or(false)
+    });
+    eprintln!("a library change reached the other computer after {t:.1} s");
+    let bar: serde_json::Value =
+        serde_json::from_slice(&fs::read(b.home.join("run/bar.json")).unwrap()).unwrap();
+    assert_eq!(bar["library"]["on"], true, "{bar}");
+    // NIRUDAW runs on void3: the next change waits, then comes by itself
+    // once it is closed.
+    let mut run = std::process::Command::new(&fake).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    fs::write(
+        cfg(&a, "drum-phrases.json"),
+        b"[{\"name\":\"PHRASE 1\",\"beats\":8.0,\"hits\":[]}]",
+    )
+    .unwrap();
+    wait_for("waiting on void3", 40, || {
+        b.status()["library"]["waiting"] == 1
+    });
+    assert!(fs::read_to_string(cfg(&b, "drum-phrases.json"))
+        .unwrap()
+        .contains("4.0"));
+    let _ = run.kill();
+    let _ = run.wait();
+    let t = wait_for("the phrase after NIRUDAW closed", 40, || {
+        fs::read_to_string(cfg(&b, "drum-phrases.json"))
+            .map(|t| t.contains("8.0"))
+            .unwrap_or(false)
+    });
+    eprintln!("put in place {t:.1} s after NIRUDAW closed");
 }

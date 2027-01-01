@@ -19,7 +19,9 @@ Usage:
   niruvault push [PROJECT]          only send
   niruvault log PROJECT [--json]    the versions of a project
   niruvault diff PROJECT A [B]      files changed from version A to B (or this computer)
-  niruvault restore PROJECT VERSION make an old version the newest again
+  niruvault restore PROJECT VERSION [PATH]
+                                    make an old version the newest again
+                                    (PATH: only that file of a library)
   niruvault conflicts               projects changed in two places
   niruvault resolve PROJECT mine|theirs|both
   niruvault open PATH [--app NAME] [--json] [--wait SECONDS]
@@ -31,10 +33,13 @@ Usage:
   niruvault prune [--dry-run]       thin old versions and free their space
   niruvault init [--server SSH] [--store DIR] [--enable]
   niruvault enable [--backup SSH:DIR] a backup of the folders on the server, then on
+  niruvault library [status|on|off] the NIRUDAW library (presets, templates,
+                                    phrases, kits, keys, desk settings)
+  niruvault library apply [--pid N] put waiting library changes in place now
   niruvault agent [--replace]       the background program (started with the session)
   niruvault serve --store DIR       the server side (run over SSH)
 
-PROJECT is an id (reaper/NAME, nirudaw/NAME, drum-machines), a name or a path.
+PROJECT is an id (reaper/NAME, nirudaw/NAME, drum-machines, nirudaw-library), a name or a path.
 Settings: ~/.config/niruvault/config.toml. Log: ~/.local/state/niruvault/agent.log.";
 
 fn flag(args: &[String], f: &str) -> bool {
@@ -50,7 +55,14 @@ fn opt(args: &[String], f: &str) -> Option<String> {
 
 /// Positional arguments (options and their values left out).
 fn pos(args: &[String]) -> Vec<String> {
-    let with_value = ["--app", "--wait", "--server", "--store", "--command"];
+    let with_value = [
+        "--app",
+        "--wait",
+        "--server",
+        "--store",
+        "--command",
+        "--pid",
+    ];
     let mut out = Vec::new();
     let mut skip = false;
     for a in args {
@@ -162,7 +174,15 @@ fn local(e: &mut Engine, req: &Value) -> Value {
                 Err(err) => json!({"ok": false, "error": err.to_string()}),
             }
         }
-        "restore" => r(e.restore(&s("project"), &s("version"))),
+        "restore" => {
+            let only = req.get("path").and_then(Value::as_str);
+            r(e.restore_path(&s("project"), &s("version"), only))
+        }
+        "library-apply" => {
+            let pid = req.get("pid").and_then(Value::as_u64).map(|p| p as u32);
+            let (done, waiting) = e.userlib_apply(pid);
+            json!({"ok": true, "done": done, "waiting": waiting})
+        }
         "resolve" => r(e.resolve(&s("project"), &s("choice"))),
         "pause" | "resume" => {
             e.state.paused = s("cmd") == "pause";
@@ -310,6 +330,23 @@ fn print_status(v: &View) {
             human_bytes(p.bytes),
             w = w
         );
+    }
+    if let Some(l) = &v.library {
+        if l.on {
+            println!(
+                "NIRUDAW library: {}, {} item{}{}",
+                mark(&l.status),
+                l.items,
+                if l.items == 1 { "" } else { "s" },
+                if l.detail.is_empty() {
+                    String::new()
+                } else {
+                    format!("; {}", l.detail)
+                }
+            );
+        } else {
+            println!("NIRUDAW library: off (niruvault library on)");
+        }
     }
     if !v.skipped.is_empty() {
         println!(
@@ -488,7 +525,11 @@ pub fn main(args: Vec<String>) -> i32 {
                 Err(e) => return die(e),
             };
             let req = if cmd == "restore" {
-                json!({"cmd": "restore", "project": id, "version": p[1]})
+                let mut r = json!({"cmd": "restore", "project": id, "version": p[1]});
+                if let Some(only) = p.get(2) {
+                    r["path"] = json!(only);
+                }
+                r
             } else {
                 json!({"cmd": "resolve", "project": id, "choice": p[1]})
             };
@@ -618,6 +659,7 @@ pub fn main(args: Vec<String>) -> i32 {
             }
             Err(e) => die(e),
         },
+        "library" => library(&p, &rest, json_out),
         "enable" => match enable(opt(&rest, "--backup").as_deref()) {
             Ok(m) => {
                 println!("{m}");
@@ -692,19 +734,251 @@ pub fn main(args: Vec<String>) -> i32 {
     }
 }
 
+/// `niruvault library ...`.
+fn library(p: &[String], rest: &[String], json_out: bool) -> i32 {
+    use crate::userlib;
+    match p.first().map(String::as_str).unwrap_or("status") {
+        "on" | "off" => {
+            let on = p[0] == "on";
+            let mut c = match Config::load() {
+                Ok(c) => c,
+                Err(e) => return die(e),
+            };
+            c.nirudaw_library = on;
+            if let Err(e) = c.check().and_then(|_| c.save()) {
+                return die(e);
+            }
+            println!(
+                "{}",
+                if on {
+                    "The NIRUDAW library syncs on this computer (the first time: a backup, then merged with the vault's)."
+                } else {
+                    "The NIRUDAW library is not synced on this computer any more; its files stay as they are."
+                }
+            );
+            0
+        }
+        "apply" => {
+            let pid = opt(rest, "--pid").and_then(|v| v.parse::<u64>().ok());
+            let wait = opt(rest, "--wait")
+                .and_then(|w| w.parse::<u64>().ok())
+                .unwrap_or(10);
+            let req = json!({"cmd": "library-apply", "pid": pid});
+            // Never in NIRUDAW's way: a busy or missing agent is fine.
+            let v = match ipc::request(&req, Duration::from_secs(wait)) {
+                Ok(v) => v,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::NotFound
+                        || e.kind() == std::io::ErrorKind::ConnectionRefused =>
+                {
+                    match direct() {
+                        Ok(mut d) => local(&mut d.e, &req),
+                        Err(e) => json!({"ok": true, "done": 0, "waiting": 0, "note": e}),
+                    }
+                }
+                Err(_) => json!({"ok": true, "done": 0, "waiting": 0, "note": "busy"}),
+            };
+            if json_out {
+                println!("{}", serde_json::to_string(&v).unwrap_or_default());
+            } else {
+                println!(
+                    "{} put in place, {} waiting",
+                    v["done"].as_u64().unwrap_or(0),
+                    v["waiting"].as_u64().unwrap_or(0)
+                );
+            }
+            0
+        }
+        "status" => {
+            let c = Config::load().unwrap_or_default();
+            let d = userlib::Dirs::here();
+            let live = userlib::read_live(&userlib::sources(&d), i64::MAX);
+            let view = view().ok().and_then(|v| v.library);
+            if json_out {
+                let items: Vec<&String> = live.items.keys().collect();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "on": c.enabled && c.nirudaw_library,
+                        "view": view,
+                        "mirror": userlib::mirror_dir(),
+                        "items": items,
+                    }))
+                    .unwrap_or_default()
+                );
+                return 0;
+            }
+            println!(
+                "NIRUDAW library: {}",
+                match (c.enabled, c.nirudaw_library) {
+                    (false, _) => "NIRUVAULT is off on this computer".to_string(),
+                    (true, false) => "off on this computer (niruvault library on)".to_string(),
+                    (true, true) => match &view {
+                        Some(l) if !l.detail.is_empty() =>
+                            format!("{}; {}", mark(&l.status), l.detail),
+                        Some(l) => mark(&l.status).to_string(),
+                        None => "on".to_string(),
+                    },
+                }
+            );
+            println!("Synced (the newest change of each item wins; every version is in `niruvault log {}`):", userlib::ID);
+            for s in userlib::sources(&d) {
+                let n = live
+                    .items
+                    .keys()
+                    .filter(|k| k.split('/').next() == Some(s.mirror))
+                    .count();
+                println!(
+                    "  {:<18} {:>4}  {}  ({})",
+                    s.mirror,
+                    n,
+                    s.what,
+                    s.live.display()
+                );
+            }
+            println!("Never synced (this computer's):");
+            for (f, why) in userlib::MACHINE_FILES {
+                println!("  {f}: {why}");
+            }
+            println!("Undo one item: niruvault log {0}, then niruvault restore {0} VERSION PATH (PATH as in niruvault diff {0} VERSION).", userlib::ID);
+            0
+        }
+        other => die(format!("library {other:?}: status, on, off or apply")),
+    }
+}
+
 pub const DEFAULT_BACKUP: &str = "niru@nifelheim:/srv/archive/daw-preimport";
+/// The backups' folder on the server.
+pub const ARCHIVE_DIR: &str = "/srv/archive/daw-preimport";
+
+/// Run `script` on `ssh` (`local`: here), feeding it `input` if given.
+fn remote(ssh: &str, script: &str) -> std::process::Command {
+    if ssh == "local" {
+        let mut c = std::process::Command::new("sh");
+        c.arg("-c").arg(script);
+        c
+    } else {
+        let mut c = std::process::Command::new("ssh");
+        c.args(crate::client::ssh_args(ssh)).arg(script);
+        c
+    }
+}
+
+/// A verified tar of `names` (relative to `base`) at `dest` (`SSH:DIR`,
+/// `local:DIR` for a folder here), as `DIR/LABEL-STAMP.tar`: every byte
+/// arrived and the tar lists every entry, else an error and nothing is
+/// left but a `.part`. Returns the file's place.
+pub fn archive(dest: &str, base: &Path, names: &[String], label: &str) -> Result<String, String> {
+    use std::io::{Read, Write};
+    let (ssh, dir) = dest.split_once(':').ok_or("a backup place is SSH:DIR")?;
+    // Every entry tar will list: the folders and all below them.
+    let mut entries = 0u64;
+    fn count(p: &std::path::Path, n: &mut u64) {
+        *n += 1;
+        if let Ok(md) = std::fs::symlink_metadata(p) {
+            if md.is_dir() {
+                if let Ok(rd) = std::fs::read_dir(p) {
+                    for e in rd.flatten() {
+                        count(&e.path(), n);
+                    }
+                }
+            }
+        }
+    }
+    for n in names {
+        count(&base.join(n), &mut entries);
+    }
+    let stamp = crate::util::local_time(crate::util::now()).replace(['-', ' ', ':'], "");
+    let file = format!("{dir}/{label}-{}.tar", &stamp[..12.min(stamp.len())]);
+    println!(
+        "Backing up {} ({} entries) to {ssh}:{file} ...",
+        names.join(", "),
+        entries
+    );
+    let mut tar = std::process::Command::new("tar")
+        .arg("-C")
+        .arg(base)
+        .arg("-cf")
+        .arg("-")
+        .args(names)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("tar: {e}"))?;
+    let mut up = remote(
+        ssh,
+        &format!("set -e; mkdir -p '{dir}'; cat > '{file}.part'; stat -c %s '{file}.part'"),
+    )
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::piped())
+    .spawn()
+    .map_err(|e| format!("ssh: {e}"))?;
+    let mut sent = 0u64;
+    {
+        let mut from = tar.stdout.take().ok_or("tar")?;
+        let mut to = up.stdin.take().ok_or("ssh")?;
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            let n = from.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            to.write_all(&buf[..n])
+                .map_err(|e| format!("sending the backup: {e}"))?;
+            sent += n as u64;
+        }
+    }
+    let tar_ok = tar.wait().map(|s| s.success()).unwrap_or(false);
+    let out = up.wait_with_output().map_err(|e| e.to_string())?;
+    let got: u64 = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse()
+        .unwrap_or(0);
+    if !tar_ok || !out.status.success() || got != sent {
+        return Err(format!(
+            "the backup did not arrive whole ({got} of {sent} bytes)"
+        ));
+    }
+    let check = remote(ssh, &format!("tar -tf '{file}.part' | wc -l"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    let listed: u64 = String::from_utf8_lossy(&check.stdout)
+        .trim()
+        .parse()
+        .unwrap_or(0);
+    if listed != entries {
+        return Err(format!(
+            "the backup lists {listed} entries, the folders have {entries}"
+        ));
+    }
+    let fin = remote(ssh, &format!("mv '{file}.part' '{file}'"))
+        .stdin(std::process::Stdio::null())
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !fin.success() {
+        return Err("could not finish the backup file".into());
+    }
+    println!(
+        "Backup verified: {} in {listed} entries.",
+        human_bytes(sent)
+    );
+    Ok(format!("{ssh}:{file}"))
+}
 
 /// Turn NIRUVAULT on for this computer, after a verified tarball of every
 /// root folder is on the server (the first import never overwrites, but a
 /// copy of how things were is still worth having).
 fn enable(backup: Option<&str>) -> Result<String, String> {
-    use std::io::{Read, Write};
     let mut c = Config::load()?;
     if c.enabled {
         return Ok("NIRUVAULT is already on here.".into());
     }
-    let dest = backup.unwrap_or(DEFAULT_BACKUP);
-    let (ssh, dir) = dest.split_once(':').ok_or("--backup wants SSH:DIR")?;
+    let dest = match backup {
+        Some(b) => b.to_string(),
+        None if !c.backup.is_empty() => c.backup.clone(),
+        None => DEFAULT_BACKUP.to_string(),
+    };
     let music: Vec<(std::path::PathBuf, String)> = c
         .roots
         .iter()
@@ -723,102 +997,8 @@ fn enable(backup: Option<&str>) -> Result<String, String> {
             return Err("the folders are not in one parent folder; back them up by hand and use init --enable".into());
         }
         let names: Vec<String> = music.iter().map(|(_, n)| n.clone()).collect();
-        // Every entry tar will list: the folders and all below them.
-        let mut entries = 0u64;
-        fn count(p: &std::path::Path, n: &mut u64) {
-            *n += 1;
-            if let Ok(md) = std::fs::symlink_metadata(p) {
-                if md.is_dir() {
-                    if let Ok(rd) = std::fs::read_dir(p) {
-                        for e in rd.flatten() {
-                            count(&e.path(), n);
-                        }
-                    }
-                }
-            }
-        }
-        for n in &names {
-            count(&base.join(n), &mut entries);
-        }
-        let host = c.host();
-        let stamp = crate::util::local_time(crate::util::now()).replace(['-', ' ', ':'], "");
-        let file = format!("{dir}/{host}-{}.tar", &stamp[..12.min(stamp.len())]);
-        println!(
-            "Backing up {} ({} entries) to {ssh}:{file} ...",
-            names.join(", "),
-            entries
-        );
-        let mut tar = std::process::Command::new("tar")
-            .arg("-C")
-            .arg(&base)
-            .arg("-cf")
-            .arg("-")
-            .args(&names)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("tar: {e}"))?;
-        let remote =
-            format!("set -e; mkdir -p '{dir}'; cat > '{file}.part'; stat -c %s '{file}.part'");
-        let mut up = std::process::Command::new("ssh")
-            .args(crate::client::ssh_args(ssh))
-            .arg(remote)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("ssh: {e}"))?;
-        let mut sent = 0u64;
-        {
-            let mut from = tar.stdout.take().ok_or("tar")?;
-            let mut to = up.stdin.take().ok_or("ssh")?;
-            let mut buf = vec![0u8; 1 << 20];
-            loop {
-                let n = from.read(&mut buf).map_err(|e| e.to_string())?;
-                if n == 0 {
-                    break;
-                }
-                to.write_all(&buf[..n])
-                    .map_err(|e| format!("sending the backup: {e}"))?;
-                sent += n as u64;
-            }
-        }
-        let tar_ok = tar.wait().map(|s| s.success()).unwrap_or(false);
-        let out = up.wait_with_output().map_err(|e| e.to_string())?;
-        let got: u64 = String::from_utf8_lossy(&out.stdout)
-            .trim()
-            .parse()
-            .unwrap_or(0);
-        if !tar_ok || !out.status.success() || got != sent {
-            return Err(format!(
-                "the backup did not arrive whole ({got} of {sent} bytes); NIRUVAULT stays off"
-            ));
-        }
-        let check = std::process::Command::new("ssh")
-            .args(crate::client::ssh_args(ssh))
-            .arg(format!("tar -tf '{file}.part' | wc -l"))
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|e| e.to_string())?;
-        let listed: u64 = String::from_utf8_lossy(&check.stdout)
-            .trim()
-            .parse()
-            .unwrap_or(0);
-        if listed != entries {
-            return Err(format!("the backup lists {listed} entries, the folders have {entries}; NIRUVAULT stays off"));
-        }
-        let fin = std::process::Command::new("ssh")
-            .args(crate::client::ssh_args(ssh))
-            .arg(format!("mv '{file}.part' '{file}'"))
-            .stdin(std::process::Stdio::null())
-            .status()
-            .map_err(|e| e.to_string())?;
-        if !fin.success() {
-            return Err("could not finish the backup file; NIRUVAULT stays off".into());
-        }
-        println!(
-            "Backup verified: {} in {listed} entries.",
-            human_bytes(sent)
-        );
+        archive(&dest, &base, &names, &c.host())
+            .map_err(|e| format!("{e}; NIRUVAULT stays off"))?;
     }
     c.enabled = true;
     c.check()?;

@@ -84,6 +84,8 @@ impl Host {
             .env("NIRUVAULT_STATE", self.home.join("state"))
             .env("NIRUVAULT_RUNTIME", self.home.join("run"))
             .env("NIRUVAULT_HOST", &self.name)
+            .env("XDG_DATA_HOME", self.home.join(".local/share"))
+            .env_remove("NIRUDAW_CONFIG")
             .env_remove("DISPLAY")
             .env_remove("XDG_CONFIG_HOME");
         c
