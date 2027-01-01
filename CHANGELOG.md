@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased (NIRUX 0.15.96)
+
+- The NIRUDAW library: NIRUDAW's user library is kept the same on every
+  computer where NIRUVAULT is on: strip presets, track and project
+  templates, DRUMMER phrases, quantize presets, saved kits and other plugin
+  presets, ASSIST recipes, key bindings and the desk settings. One item per
+  preset, phrase, key or setting; the newest change of an item wins and the
+  other stays in the history. Per computer settings (audio device, buffers,
+  I/O, MIDI hardware, window places, recent lists) never move. Changes are
+  put in place only while no NIRUDAW runs (it asks for them as it starts).
+  The first time on a computer: a backup on the server, then a merge.
+  `niruvault library status|on|off|apply`, `nirudaw_library = false` to
+  turn it off, and a `library` line in `niruvault status` and the bar file.
+- `niruvault restore PROJECT VERSION PATH` puts back one file of a library.
+- `backup = "SSH:DIR"` sets where first-time backups go (also for
+  `niruvault enable`).
+
 ## 0.2.0 (2026-12-30)
 
 - Folders in a library that NIRUVAULT does not manage: every `nirux samples`
