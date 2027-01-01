@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (NIRUX 0.15.96)
+## 0.3.0 (2027-01-01)
 
 - The NIRUDAW library: NIRUDAW's user library is kept the same on every
   computer where NIRUVAULT is on: strip presets, track and project
