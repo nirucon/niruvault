@@ -172,6 +172,85 @@ every sync. The state remembers the paths of the last sync
 (`unmanaged`); a path that is managed again is merged once against a base
 without it, so the vault's files come back and nothing is deleted.
 
+## The NIRUDAW library (`src/userlib.rs`)
+
+NIRUDAW's user library lives in NIRUDAW's own folders, and some of it in
+files that also hold per computer settings (`ui.json`, `settings.json`). So
+the vault does not sync those folders. A **mirror**,
+`~/.local/state/niruvault/nirudaw-library/`, holds one file per item, and
+the mirror is an ordinary library root (`nirudaw-library`, kind `library`,
+added by the engine when `nirudaw_library` is on and never written to the
+config file).
+
+| Mirror | NIRUDAW | Items |
+| --- | --- | --- |
+| `strips/` | `<config>/strips/*.json` | one per file |
+| `templates/` | `<config>/templates/*.json` | one per file |
+| `project-templates/` | `<config>/project-templates/*.json` | one per file |
+| `recipes/` | `<config>/assist/recipes/*.recipe` | one per file |
+| `presets/` | `<data>/nirux-audio/presets/**/*.toml` | one per file (saved kits, master and plugin presets) |
+| `phrases/NAME.json` | `<config>/drum-phrases.json` | one per entry (by `name`) |
+| `quantize/NAME.json` | `<config>/quantize-presets.json` | one per entry |
+| `keys/ACTION.json` | `<config>/keys.toml` | one per key |
+| `desk/KEY.json`, `desk/mix_modes/SETUP.json` | `<ui>/ui.json` | `lcd_time`, `split`, `hide_time_row`, `no_follow`, `hints_seen`, `snap`, `no_zero`; `mix_modes` per screen setup |
+| `settings/KEY.json` | `<config>/settings.json` | `artist`, `retro_secs` |
+
+`<config>` is `$NIRUDAW_CONFIG` or `~/.config/nirudaw`, `<ui>` is
+`$NIRUDAW_CONFIG`, else `$XDG_CONFIG_HOME/nirudaw`, else `~/.config/nirudaw`,
+`<data>` is `$XDG_DATA_HOME` or `~/.local/share` (as NIRUDAW resolves them;
+its `userlib` module and `tests/userlib_paths.rs` hold the same rules).
+Names become file names with every byte other than letters, digits, space,
+`-` and `_` as `%XX`. Never read or written: `devices.json`,
+`controllers.json`, `setlist.json`, `part-clipboard.json`, ASSIST models and
+keys, the other keys of the two mixed files, `~/.local/share/nirudaw`.
+
+A sync of `nirudaw-library` (`Engine::sync_userlib`) runs in three steps
+around the usual library sync:
+
+1. **Export.** NIRUDAW's files are read (a file written in the last 2 s, or
+   one that does not parse, leaves its source out of this round). The
+   bridge state (`~/.local/state/niruvault/nirudaw-library.json`) has the
+   hash and change time of every item as NIRUDAW's files and the mirror
+   last agreed. An item that differs from that here is written into the
+   mirror (or taken out). A source folder or file that is missing
+   altogether is not a deletion: its items are left for the import to put
+   back.
+2. **The vault.** The mirror syncs like any library (push, pull, or the
+   three-way merge). For this root the merge lets the newer change of a
+   file win (its time is the time NIRUDAW changed the item; for an entry of
+   a shared file, when it was first seen with that content): the merge with
+   "mine wins" is committed first and the newest-wins result on top, so the
+   losing side is always a version in the history.
+3. **Import.** What the vault changed in the mirror (the mirror differs
+   from NIRUDAW's file while that file is unchanged since step 1) is
+   written into NIRUDAW's files with `write_atomic`: whole files as they
+   are (with their change time), entries and keys by reading the file,
+   changing only them and writing it whole. A whole file that goes is moved
+   to the trash (`$XDG_DATA_HOME/Trash`, with a `.trashinfo`). Only while
+   no process named `nirudaw` of this user runs: NIRUDAW rewrites
+   `ui.json`, `settings.json` and `keys.toml` from memory. Otherwise the
+   changes wait (`waiting` in the state and the view); the agent looks
+   again every 15 s while something waits, and NIRUDAW calls
+   `niruvault library apply --pid PID` as it starts, before it reads its
+   settings (its own process does not count).
+
+One more case: an item that waits for the import (NIRUDAW runs) and is
+changed in NIRUDAW as well. The newer of the two wins: when the vault's is
+newer, this computer's change is sent first and the vault's is put back and
+sent right after, so both are in the history.
+
+The first time on a computer (no bridge state), everything of the library
+is backed up first: a tar of the whole source files and folders to
+`backup` (default: the server's `/srv/archive/daw-preimport`, as
+`niruvault enable` does; none when the server is `local` and no `backup` is
+set), verified by byte count and entry list. Then all items go into the
+mirror and the first sync merges them with the vault's (no base: union,
+the newer of each item). If the backup fails, the library waits and tries
+again.
+
+`niruvault restore nirudaw-library VERSION PATH` restores one item (a new
+version with only that path from the old one), then imports it.
+
 ## The agent
 
 - One per user (flock in `$XDG_RUNTIME_DIR/niruvault/`), started with the
@@ -202,9 +281,10 @@ Requests have `"cmd"`; answers have `"ok": true|false`.
 | `close` | `path` | `{ok}` |
 | `log` | `project` | `{ok, versions:[...]}` |
 | `diff` | `project`, `a`, `b?` (none = local) | `{ok, added, removed, changed}` |
-| `restore` | `project`, `version` | `{ok}` |
+| `restore` | `project`, `version`, `path?` (one file of a library) | `{ok}` |
 | `resolve` | `project`, `choice:"mine"|"theirs"|"both"` | `{ok}` |
 | `du` | | `{ok, store_bytes, objects, ...}` |
+| `library-apply` | `pid?` (a starting NIRUDAW) | `{ok, done, waiting}` |
 
 The state object:
 
@@ -216,7 +296,8 @@ The state object:
    "path":"/home/niru/Music/Reaper-projects/TFO 2027","status":"in-sync|local-changes|newer|uploading|downloading|conflict|error|new|missing|trashed",
    "lock":{"host":"niruxwork","app":"reaper","since":1766426400,"mine":false},
    "detail":"text","version":"ab12cd34ef","bytes":123456,"files":42}],
- "messages":["..."]}
+ "messages":["..."],
+ "library":{"on":true,"items":42,"waiting":0,"status":"in-sync","detail":""}}
 ```
 
 The bar reads `$XDG_RUNTIME_DIR/niruvault/bar.json` (the same object without

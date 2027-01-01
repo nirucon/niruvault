@@ -18,4 +18,5 @@ pub mod proto;
 pub mod scan;
 pub mod serve;
 pub mod store;
+pub mod userlib;
 pub mod util;

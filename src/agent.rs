@@ -138,7 +138,23 @@ impl Watches {
             libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE,
         );
         if cfg.enabled {
-            for (i, r) in cfg.roots.iter().enumerate() {
+            let mut roots = cfg.roots.clone();
+            if cfg.nirudaw_library && cfg.root(crate::userlib::ID).is_none() {
+                // The NIRUDAW library: its changes are in NIRUDAW's own
+                // folders (the mirror is only written by us).
+                let d = crate::userlib::Dirs::here();
+                let mut dirs = vec![d.config, d.ui, d.presets];
+                dirs.dedup();
+                for dir in dirs {
+                    roots.push(crate::config::Root {
+                        name: crate::userlib::ID.into(),
+                        path: dir.to_string_lossy().to_string(),
+                        kind: RootKind::Library,
+                        exclude: vec![],
+                    });
+                }
+            }
+            for (i, r) in roots.iter().enumerate() {
                 let dir = r.dir();
                 w.roots.push((r.name.clone(), dir.clone(), r.kind));
                 w.keep.push(crate::engine::kept_paths(r, &samples));
@@ -882,9 +898,22 @@ fn worker(cfg: Config, rx: Receiver<Job>, out: Sender<Out>, w: Arc<OwnedFd>) {
         if !busy.is_empty() && e.online {
             send(Out::Delay(busy, e.cfg.quiet_seconds.max(5)));
         }
+        // Library changes that wait for NIRUDAW to close: look again soon
+        // (only while something waits; idle, nothing wakes).
+        if e.userlib_view()
+            .is_some_and(|l| l.on && l.waiting > 0 && !e.state.paused)
+        {
+            send(Out::Delay(
+                vec![crate::userlib::ID.to_string()],
+                LIBRARY_RETRY,
+            ));
+        }
         publish_view(&mut e);
     }
 }
+
+/// Seconds between looks while library changes wait for NIRUDAW to close.
+const LIBRARY_RETRY: u64 = 15;
 
 fn changed_projects(e: &Engine, before: &HashMap<String, Head>) -> Vec<String> {
     e.heads
@@ -979,10 +1008,18 @@ fn handle(e: &mut Engine, req: &Value, send: &dyn Fn(Out)) -> Value {
                 Err(x) => fail(x),
             }
         }
-        "restore" => match e.restore(&project, &s(req, "version")) {
-            Ok(m) => ok(json!({"message": m})),
-            Err(x) => fail(x),
-        },
+        "restore" => {
+            let only = req.get("path").and_then(Value::as_str);
+            match e.restore_path(&project, &s(req, "version"), only) {
+                Ok(m) => ok(json!({"message": m})),
+                Err(x) => fail(x),
+            }
+        }
+        "library-apply" => {
+            let pid = req.get("pid").and_then(Value::as_u64).map(|p| p as u32);
+            let (done, waiting) = e.userlib_apply(pid);
+            ok(json!({"done": done, "waiting": waiting}))
+        }
         "resolve" => match e.resolve(&project, &s(req, "choice")) {
             Ok(m) => ok(json!({"message": m})),
             Err(x) => fail(x),

@@ -79,6 +79,42 @@ with `exclude` (paths inside it). When a folder is managed again, the next
 sync merges it once with what the vault has there, so its files come back
 and nothing counts as deleted.
 
+## The NIRUDAW library
+
+NIRUDAW's user library travels too, so NIRUDAW feels the same on every
+computer: strip presets, track and project templates, DRUMMER phrases,
+quantize presets, saved NIRUDRUMS kits, master presets and other plugin
+presets (`~/.local/share/nirux-audio/presets`), ASSIST recipes, changed key
+bindings (`keys.toml`) and the desk settings (time display, snap, the Edit
+split, follow, the Mix view look per screen). It is on wherever NIRUVAULT
+is on; `niruvault library off` (or `nirudaw_library = false`) turns it off
+for one computer.
+
+- **Per item:** each preset, template, phrase, key or setting is one item.
+  When two computers changed the same item, the newer change wins and the
+  other stays in the vault's history (`niruvault log nirudaw-library`).
+  `niruvault restore nirudaw-library VERSION PATH` puts one item back
+  (`strips/LEAD.json`, `phrases/PHRASE 1.json`, as `niruvault diff` names
+  them).
+- **Never per computer things:** `devices.json` (audio device, rates,
+  buffers, channel names, I/O), `controllers.json` (MIDI hardware), the
+  setlist, ASSIST models and keys, and the other keys of `settings.json`
+  and `ui.json` (MIDI and clock ports, window places, threads, the machine
+  profile, recent commands) stay where they are.
+- **Never under a running NIRUDAW:** changes from other computers are put
+  in place only while no NIRUDAW runs, atomically; NIRUDAW asks for them as
+  it starts (`niruvault library apply`). Until then the status says how
+  many wait.
+- **Deleting** an item deletes it everywhere; a whole file that goes is
+  moved to the trash (`~/.local/share/Trash`) on the other computers. A
+  settings folder that is missing altogether deletes nothing: its items
+  come back from the vault.
+- **The first time** on a computer, its library is backed up to the server
+  (`/srv/archive/daw-preimport/HOST-nirudaw-library-STAMP.tar`) and merged
+  with the vault's: everything from both sides, the newer of each item.
+
+`niruvault library status` lists what syncs, from where, and what never does.
+
 ## Use
 
     niruvault                         the window
@@ -87,6 +123,8 @@ and nothing counts as deleted.
     niruvault log "reaper/TFO 2027"   the versions
     niruvault diff "TFO 2027" 3f2a9c  what changed since a version
     niruvault restore "TFO 2027" 3f2a9c
+    niruvault restore nirudaw-library 3f2a9c "phrases/PHRASE 1.json"
+    niruvault library status | on | off
     niruvault conflicts
     niruvault resolve "TFO 2027" mine|theirs|both
     niruvault pause | resume
@@ -110,6 +148,8 @@ quiet_seconds = 20
 sync_rpp_bak = false
 pull_new = true
 nirux_samples = true   # leave the nirux samples folders out of libraries
+nirudaw_library = true # NIRUDAW's presets, templates, phrases, kits, keys
+# backup = "niru@nifelheim:/srv/archive/daw-preimport"  # first-time backups
 
 [[servers]]
 name = "nifelheim"
@@ -140,7 +180,10 @@ The end-to-end tests cover two computers syncing both ways, conflicts and
 all three resolutions, the first import, trash and restore, the guards,
 library merges, files still being written, a connection cut mid-push and
 mid-pull, a full disk mid-pull, four computers pushing at once, a large sparse
-file, and two running agents carrying a save and a lock.
+file, two running agents carrying a save and a lock, and the NIRUDAW library
+(`tests/library.rs`: both ways, newest wins, undo of one item, deletes to the
+trash, per computer files that never move, the first-time merge and backup,
+nothing written while NIRUDAW runs, off per computer).
 
 ## License
 
