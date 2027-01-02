@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1 (2027-01-02)
+
+- The NIRUDAW library (for NIRUDAW 1.19) also keeps the action chains
+  (`action-chains.json`, one item per chain) and the media explorer's
+  favourites (`media-stars.txt`, one item per starred sound) the same on
+  every computer, and three more desk settings: where the CONSOLE shows
+  its returns (`returns_plate`), RIPPLE and the colour rules.
+
 ## 0.3.0 (2027-01-01)
 
 - The NIRUDAW library: NIRUDAW's user library is kept the same on every

@@ -85,8 +85,10 @@ NIRUDAW's user library travels too, so NIRUDAW feels the same on every
 computer: strip presets, track and project templates, DRUMMER phrases,
 quantize presets, saved NIRUDRUMS kits, master presets and other plugin
 presets (`~/.local/share/nirux-audio/presets`), ASSIST recipes, changed key
-bindings (`keys.toml`) and the desk settings (time display, snap, the Edit
-split, follow, the Mix view look per screen). It is on wherever NIRUVAULT
+bindings (`keys.toml`), action chains (`action-chains.json`), the media
+explorer's favourites (`media-stars.txt`, one item per sound) and the desk
+settings (time display, snap, the Edit split, follow, the Mix view look per
+screen, where the CONSOLE shows its returns, RIPPLE and the colour rules). It is on wherever NIRUVAULT
 is on; `niruvault library off` (or `nirudaw_library = false`) turns it off
 for one computer.
 

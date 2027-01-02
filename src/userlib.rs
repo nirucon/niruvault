@@ -1,7 +1,8 @@
 //! The NIRUDAW user library: the things a musician builds up in NIRUDAW
 //! and wants on every computer (strip and master presets, track and
 //! project templates, DRUMMER phrases, quantize presets, saved kits and
-//! plugin presets, ASSIST recipes, key bindings and the desk settings),
+//! plugin presets, ASSIST recipes, key bindings, action chains, the media
+//! explorer's favourites and the desk settings),
 //! kept the same through the vault. Nothing that belongs to one computer
 //! ever moves: the audio device, rates, buffers and channel names
 //! (`devices.json`), MIDI hardware (`controllers.json`, the MIDI and clock
@@ -73,6 +74,11 @@ pub const DESK_KEYS: &[&str] = &[
     "hints_seen",
     "snap",
     "no_zero",
+    // NIRUDAW 1.19: the CONSOLE's returns (right of the master or plate
+    // only), RIPPLE and the COLOUR RULES.
+    "returns_plate",
+    "ripple",
+    "colour_rules",
 ];
 /// Objects of `ui.json` synced entry by entry: the Mix view's look is kept
 /// per screen setup, so each computer uses the entries of its own screens.
@@ -166,6 +172,9 @@ pub enum Shape {
     Named,
     /// A TOML table: one item per key.
     Table,
+    /// A text file of lines (the media explorer's favourites): one item
+    /// per line. Lines too long for an item's name stay on this computer.
+    Lines,
     /// Some keys of a JSON object (the rest is this computer's): one item
     /// per key, and per entry of the `maps` keys.
     Keys {
@@ -239,13 +248,25 @@ pub fn sources(d: &Dirs) -> Vec<Source> {
         ),
         s("keys", d.config.join("keys.toml"), Table, "key bindings"),
         s(
+            "chains",
+            d.config.join("action-chains.json"),
+            Named,
+            "action chains",
+        ),
+        s(
+            "stars",
+            d.ui.join("media-stars.txt"),
+            Lines,
+            "favourites in the media explorer",
+        ),
+        s(
             "desk",
             d.ui.join("ui.json"),
             Keys {
                 keys: DESK_KEYS,
                 maps: DESK_MAPS,
             },
-            "desk settings (time display, snap, split, follow, Mix view look)",
+            "desk settings (time display, snap, split, follow, Mix view look, returns, ripple, colour rules)",
         ),
         s(
             "settings",
@@ -429,6 +450,18 @@ pub fn read_live(srcs: &[Source], now: i64) -> Live {
                 }
                 Read::Text(t, m) => table_items(s.mirror, &t, m, &mut live.items),
             },
+            Shape::Lines => match read_file(&s.live, now) {
+                Read::Absent => {
+                    live.absent.insert(s.mirror);
+                    continue;
+                }
+                Read::Unknown => false,
+                Read::Fresh => {
+                    fresh = true;
+                    false
+                }
+                Read::Text(t, m) => line_items(s.mirror, &t, m, &mut live.items),
+            },
             Shape::Keys { keys, maps } => match read_file(&s.live, now) {
                 Read::Absent => {
                     live.absent.insert(s.mirror);
@@ -550,6 +583,25 @@ fn table_items(mirror: &str, text: &str, m: i64, out: &mut BTreeMap<String, Item
             format!("{mirror}/{}.json", enc(&k)),
             Item::new(pretty(&j), m),
         );
+    }
+    true
+}
+
+/// The longest encoded line that is an item (a file name in the mirror).
+const MAX_LINE_NAME: usize = 200;
+
+/// The lines of a text file that can be items (not empty, not too long).
+fn item_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .filter(|l| !l.trim().is_empty() && enc(l).len() <= MAX_LINE_NAME)
+}
+
+fn line_items(mirror: &str, text: &str, m: i64, out: &mut BTreeMap<String, Item>) -> bool {
+    for l in item_lines(text) {
+        let v = Value::String(l.to_string());
+        out.entry(format!("{mirror}/{}.json", enc(l)))
+            .or_insert_with(|| Item::new(pretty(&v), m));
     }
     true
 }
@@ -863,6 +915,45 @@ pub fn apply(d: &Dirs, changes: &BTreeMap<String, Option<Item>>) -> Vec<String> 
                     "# NIRUDAW keys: action = [\"Key\", ...]; [] takes the key away.\n{}",
                     toml::to_string(&t).unwrap_or_default()
                 );
+                if write_live(&s.live, text.as_bytes()).is_ok() {
+                    done.extend(these);
+                }
+            }
+            Shape::Lines => {
+                let mut lines: Vec<String> = match fs::read_to_string(&s.live) {
+                    Ok(t) => t
+                        .lines()
+                        .map(|l| l.strip_suffix('\r').unwrap_or(l).to_string())
+                        .filter(|l| !l.trim().is_empty())
+                        .collect(),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+                    Err(_) => continue,
+                };
+                let mut these = Vec::new();
+                for (rel, it) in list {
+                    let Some(line) = item_name(&rest(rel)) else {
+                        continue;
+                    };
+                    if line.trim().is_empty() || line.contains('\n') {
+                        continue;
+                    }
+                    match it {
+                        Some(it) => {
+                            let ok = serde_json::from_slice::<Value>(&it.bytes)
+                                .ok()
+                                .is_some_and(|v| v.as_str() == Some(line.as_str()));
+                            if !ok {
+                                continue;
+                            }
+                            if !lines.contains(&line) {
+                                lines.push(line);
+                            }
+                        }
+                        None => lines.retain(|l| *l != line),
+                    }
+                    these.push(rel.clone());
+                }
+                let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
                 if write_live(&s.live, text.as_bytes()).is_ok() {
                     done.extend(these);
                 }
@@ -1528,6 +1619,79 @@ mod tests {
         assert!(!ds.config.join("strips/LEAD.json").exists());
         assert!(d.join("Trash/files/LEAD.json").exists());
         assert!(d.join("Trash/info/LEAD.json.trashinfo").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// NIRUDAW 1.19: the action chains one entry each, the media
+    /// explorer's favourites one line each, and the new desk keys.
+    #[test]
+    fn chains_stars_and_the_new_desk_keys_sync() {
+        let d = tmp("v119");
+        let ds = dirs(&d);
+        let srcs = sources(&ds);
+        fs::create_dir_all(&ds.config).unwrap();
+        fs::write(
+            ds.config.join("action-chains.json"),
+            br#"[{"name":"NEW VOCAL TAKE","steps":["key:stop_keep","key:record"],"builtin":true}]"#,
+        )
+        .unwrap();
+        let long = format!("~/{}.wav", "x".repeat(300));
+        fs::write(
+            ds.ui.join("media-stars.txt"),
+            format!("~/Music/Drum-machines/Kick 01.wav\n\n{long}\n/srv/s/Bell.flac\r\n"),
+        )
+        .unwrap();
+        fs::write(
+            ds.ui.join("ui.json"),
+            r#"{"returns_plate":true,"ripple":"All","colour_rules":[],"setups":{}}"#,
+        )
+        .unwrap();
+        let live = read_live(&srcs, now_ns() + 3 * SETTLE_NS);
+        let names: Vec<&str> = live.items.keys().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            vec![
+                "chains/NEW VOCAL TAKE.json",
+                "desk/colour_rules.json",
+                "desk/returns_plate.json",
+                "desk/ripple.json",
+                "stars/%2Fsrv%2Fs%2FBell%2Eflac.json",
+                "stars/%7E%2FMusic%2FDrum-machines%2FKick 01%2Ewav.json",
+            ],
+            "a line too long for a name stays here"
+        );
+        let mut ch = BTreeMap::new();
+        ch.insert(
+            "stars/%2Fsrv%2Fs%2FBell%2Eflac.json".to_string(),
+            None::<Item>,
+        );
+        ch.insert(
+            format!("stars/{}.json", enc("~/Music/Pad.wav")),
+            Some(Item::new(br#""~/Music/Pad.wav""#.to_vec(), 5)),
+        );
+        ch.insert(
+            format!("stars/{}.json", enc("~/Music/Wrong.wav")),
+            Some(Item::new(br#""~/Music/Other.wav""#.to_vec(), 5)),
+        );
+        ch.insert(
+            "chains/DOUBLE.json".to_string(),
+            Some(Item::new(
+                br#"{"name":"DOUBLE","steps":["key:record"],"cycle":true}"#.to_vec(),
+                5,
+            )),
+        );
+        let done = apply(&ds, &ch);
+        assert_eq!(done.len(), 3, "{done:?}");
+        let stars = fs::read_to_string(ds.ui.join("media-stars.txt")).unwrap();
+        assert_eq!(
+            stars,
+            format!("~/Music/Drum-machines/Kick 01.wav\n{long}\n~/Music/Pad.wav\n")
+        );
+        let ch: Value =
+            serde_json::from_str(&fs::read_to_string(ds.config.join("action-chains.json")).unwrap())
+                .unwrap();
+        assert_eq!(ch[0]["name"], "NEW VOCAL TAKE");
+        assert_eq!(ch[1]["name"], "DOUBLE");
         let _ = fs::remove_dir_all(&d);
     }
 
