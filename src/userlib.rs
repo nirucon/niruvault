@@ -1687,9 +1687,10 @@ mod tests {
             stars,
             format!("~/Music/Drum-machines/Kick 01.wav\n{long}\n~/Music/Pad.wav\n")
         );
-        let ch: Value =
-            serde_json::from_str(&fs::read_to_string(ds.config.join("action-chains.json")).unwrap())
-                .unwrap();
+        let ch: Value = serde_json::from_str(
+            &fs::read_to_string(ds.config.join("action-chains.json")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(ch[0]["name"], "NEW VOCAL TAKE");
         assert_eq!(ch[1]["name"], "DOUBLE");
         let _ = fs::remove_dir_all(&d);
