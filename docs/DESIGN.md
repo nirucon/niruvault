@@ -189,11 +189,20 @@ config file).
 | `project-templates/` | `<config>/project-templates/*.json` | one per file |
 | `recipes/` | `<config>/assist/recipes/*.recipe` | one per file |
 | `presets/` | `<data>/nirux-audio/presets/**/*.toml` | one per file (saved kits, master and plugin presets) |
+| `kits/` | `<config>/kits/*.json` | one per file (NIRUDAW 1.20 strip kits) |
+| `smarteq-styles/` | `<xdg>/nirux-audio/nirusmarteq/styles/*.toml` | one per file (NIRUSMARTEQ own styles) |
 | `phrases/NAME.json` | `<config>/drum-phrases.json` | one per entry (by `name`) |
 | `quantize/NAME.json` | `<config>/quantize-presets.json` | one per entry |
 | `keys/ACTION.json` | `<config>/keys.toml` | one per key |
 | `desk/KEY.json`, `desk/mix_modes/SETUP.json` | `<ui>/ui.json` | `lcd_time`, `split`, `hide_time_row`, `no_follow`, `hints_seen`, `snap`, `no_zero`; `mix_modes` per screen setup |
 | `settings/KEY.json` | `<config>/settings.json` | `artist`, `retro_secs` |
+
+`<xdg>` is `$XDG_CONFIG_HOME` or `~/.config`. The reference songs
+(`<config>/references/`, NIRUDAW 1.20) are not in the mirror: they are a
+library root of their own, `nirudaw-references` (added with the mirror,
+never written to the config file), so songs of any size sync without a
+second copy. A project's `recjournal.json` (NIRUDAW's record journal, with
+this computer's paths) is in the always-ignored list.
 
 `<config>` is `$NIRUDAW_CONFIG` or `~/.config/nirudaw`, `<ui>` is
 `$NIRUDAW_CONFIG`, else `$XDG_CONFIG_HOME/nirudaw`, else `~/.config/nirudaw`,

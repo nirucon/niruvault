@@ -89,6 +89,9 @@ struct Watches {
     config_wd: i32,
     /// Per root: the paths not managed (never watched, events ignored).
     keep: Vec<Vec<String>>,
+    /// NIRUDAW's reference songs (`userlib::REFS_ID`), inside a folder of
+    /// the NIRUDAW library's.
+    refs: Option<PathBuf>,
 }
 
 const MASK: u32 = libc::IN_CLOSE_WRITE
@@ -124,6 +127,7 @@ impl Watches {
             parents: HashMap::new(),
             config_wd: -1,
             keep: Vec::new(),
+            refs: None,
         };
         let samples = if cfg.nirux_samples {
             crate::config::nirux_sample_dirs()
@@ -143,7 +147,7 @@ impl Watches {
                 // The NIRUDAW library: its changes are in NIRUDAW's own
                 // folders (the mirror is only written by us).
                 let d = crate::userlib::Dirs::here();
-                let mut dirs = vec![d.config, d.ui, d.presets];
+                let mut dirs = vec![d.config, d.ui, d.presets, d.smarteq_styles];
                 dirs.dedup();
                 for dir in dirs {
                     roots.push(crate::config::Root {
@@ -154,6 +158,11 @@ impl Watches {
                     });
                 }
             }
+            // The reference songs are inside NIRUDAW's config folder, which
+            // the library's watch already covers: its events there go to
+            // the references' own library (see `read`). A watch of its own
+            // would replace that folder's watch mask.
+            w.refs = cfg.references_root().map(|r| r.dir());
             for (i, r) in roots.iter().enumerate() {
                 let dir = r.dir();
                 w.roots.push((r.name.clone(), dir.clone(), r.kind));
@@ -280,7 +289,16 @@ impl Watches {
                     self.add_tree(ri, &rdir.join(&relname));
                 }
                 let id = if kind == RootKind::Library {
-                    rname.clone()
+                    if rname == crate::userlib::ID
+                        && self
+                            .refs
+                            .as_ref()
+                            .is_some_and(|d| rdir.join(&relname).starts_with(d))
+                    {
+                        crate::userlib::REFS_ID.to_string()
+                    } else {
+                        rname.clone()
+                    }
                 } else {
                     let first = relname.split('/').next().unwrap_or("").to_string();
                     if first.is_empty() || first.starts_with('.') {

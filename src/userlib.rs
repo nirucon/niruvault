@@ -2,7 +2,8 @@
 //! and wants on every computer (strip and master presets, track and
 //! project templates, DRUMMER phrases, quantize presets, saved kits and
 //! plugin presets, ASSIST recipes, key bindings, action chains, the media
-//! explorer's favourites and the desk settings),
+//! explorer's favourites, strip kits, NIRUSMARTEQ's own styles and the
+//! desk settings),
 //! kept the same through the vault. Nothing that belongs to one computer
 //! ever moves: the audio device, rates, buffers and channel names
 //! (`devices.json`), MIDI hardware (`controllers.json`, the MIDI and clock
@@ -44,6 +45,10 @@ use std::path::{Path, PathBuf};
 
 /// The library's id in the vault (and its root name).
 pub const ID: &str = "nirudaw-library";
+/// NIRUDAW's reference songs (`<config>/references/`, the songs and their
+/// `library.json`): a library of its own, synced as the folder it is, as
+/// big as the songs are (no `MAX_ITEM`, no copy in the mirror).
+pub const REFS_ID: &str = "nirudaw-references";
 /// What people read.
 pub const NAME: &str = "NIRUDAW library";
 
@@ -114,6 +119,14 @@ pub const MACHINE_FILES: &[(&str, &str)] = &[
         "~/.local/share/nirudaw",
         "captures, NAM input, loopback reports",
     ),
+    (
+        "settings.json second_copy",
+        "the folder takes are also written to while recording (a disk of this computer)",
+    ),
+    (
+        "recjournal.json in a project",
+        "the record journal (paths of takes on this computer; never in a project's sync)",
+    ),
 ];
 
 /// Where NIRUDAW keeps things, resolved as NIRUDAW does (crate nirudaw:
@@ -132,6 +145,10 @@ pub struct Dirs {
     /// The desktop's trash (`$XDG_DATA_HOME/Trash`), where a library file
     /// deleted on another computer goes.
     pub trash: PathBuf,
+    /// NIRUSMARTEQ's own styles (crate nirusmarteq `styles::dir`):
+    /// `$XDG_CONFIG_HOME` (when absolute) or `~/.config`, then
+    /// `nirux-audio/nirusmarteq/styles`.
+    pub smarteq_styles: PathBuf,
 }
 
 impl Dirs {
@@ -153,12 +170,21 @@ impl Dirs {
         let data = env("XDG_DATA_HOME")
             .filter(|p| p.is_absolute())
             .unwrap_or_else(|| home.join(".local/share"));
+        let xdg = env("XDG_CONFIG_HOME")
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| home.join(".config"));
         Dirs {
             config,
             ui,
             presets: data.join("nirux-audio/presets"),
             trash: data.join("Trash"),
+            smarteq_styles: xdg.join("nirux-audio/nirusmarteq/styles"),
         }
+    }
+
+    /// The reference songs' folder (crate nirudaw `refs::library_dir`).
+    pub fn references(&self) -> PathBuf {
+        self.config.join("references")
     }
 }
 
@@ -233,6 +259,20 @@ pub fn sources(d: &Dirs) -> Vec<Source> {
             d.presets.clone(),
             Files("toml"),
             "saved kits, master presets and other plugin presets",
+        ),
+        // NIRUDAW 1.20: STRIP KITS saved with SAVE KIT, and NIRUSMARTEQ's
+        // own styles (SAVE STYLE).
+        s(
+            "kits",
+            d.config.join("kits"),
+            Files("json"),
+            "strip kits",
+        ),
+        s(
+            "smarteq-styles",
+            d.smarteq_styles.clone(),
+            Files("toml"),
+            "NIRUSMARTEQ own styles",
         ),
         s(
             "phrases",
@@ -1456,6 +1496,7 @@ mod tests {
             ui: d.join("cfg"),
             presets: d.join("presets"),
             trash: d.join("Trash"),
+            smarteq_styles: d.join("styles"),
         }
     }
 
@@ -1486,8 +1527,29 @@ mod tests {
         assert_eq!(d.config, h.join(".config/nirudaw"));
         let d = Dirs::from(h, |k| (k == "XDG_DATA_HOME").then(|| "relative".into()));
         assert_eq!(d.presets, h.join(".local/share/nirux-audio/presets"));
+        assert_eq!(
+            Dirs::from(h, |_| None).smarteq_styles,
+            h.join(".config/nirux-audio/nirusmarteq/styles")
+        );
+        assert_eq!(
+            Dirs::from(h, |k| (k == "XDG_CONFIG_HOME").then(|| "/xdg".into())).smarteq_styles,
+            Path::new("/xdg/nirux-audio/nirusmarteq/styles")
+        );
+        assert_eq!(
+            Dirs::from(h, |_| None).references(),
+            h.join(".config/nirudaw/references")
+        );
         let srcs = sources(&Dirs::from(h, |_| None));
         let live = |m: &str| srcs.iter().find(|s| s.mirror == m).unwrap().live.clone();
+        assert_eq!(live("kits"), h.join(".config/nirudaw/kits"));
+        assert_eq!(
+            live("smarteq-styles"),
+            h.join(".config/nirux-audio/nirusmarteq/styles")
+        );
+        // NIRUEQ and NIRUSMARTEQ user presets are plugin presets.
+        assert_eq!(live("presets"), h.join(".local/share/nirux-audio/presets"));
+        // The references are their own library, never in the mirror.
+        assert!(srcs.iter().all(|s| !s.live.ends_with("references")));
         assert_eq!(live("recipes"), h.join(".config/nirudaw/assist/recipes"));
         assert_eq!(live("phrases"), h.join(".config/nirudaw/drum-phrases.json"));
         assert_eq!(live("desk"), h.join(".config/nirudaw/ui.json"));
@@ -1538,6 +1600,18 @@ mod tests {
         )
         .unwrap();
         fs::write(ds.config.join("devices.json"), "{}").unwrap();
+        // 1.20: a strip kit and a NIRUSMARTEQ own style; the references
+        // folder and the second copy's folder are not in the mirror.
+        fs::create_dir_all(ds.config.join("kits")).unwrap();
+        fs::write(
+            ds.config.join("kits/TFO DRUMS.json"),
+            b"{\"name\":\"TFO DRUMS\"}",
+        )
+        .unwrap();
+        fs::create_dir_all(&ds.smarteq_styles).unwrap();
+        fs::write(ds.smarteq_styles.join("tfo.toml"), "base = \"doom\"\n").unwrap();
+        fs::create_dir_all(ds.config.join("references")).unwrap();
+        fs::write(ds.config.join("references/library.json"), "{}").unwrap();
         let later = now_ns() + 3 * SETTLE_NS;
         assert!(
             read_live(&srcs, now_ns()).items.is_empty(),
@@ -1551,8 +1625,10 @@ mod tests {
                 "desk/lcd_time.json",
                 "desk/mix_modes/DP-5.json",
                 "keys/record.json",
+                "kits/TFO DRUMS.json",
                 "phrases/PHRASE 1.json",
                 "settings/artist.json",
+                "smarteq-styles/tfo.toml",
                 "strips/LEAD.json"
             ]
         );

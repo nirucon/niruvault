@@ -86,11 +86,23 @@ computer: strip presets, track and project templates, DRUMMER phrases,
 quantize presets, saved NIRUDRUMS kits, master presets and other plugin
 presets (`~/.local/share/nirux-audio/presets`), ASSIST recipes, changed key
 bindings (`keys.toml`), action chains (`action-chains.json`), the media
-explorer's favourites (`media-stars.txt`, one item per sound) and the desk
-settings (time display, snap, the Edit split, follow, the Mix view look per
-screen, where the CONSOLE shows its returns, RIPPLE and the colour rules). It is on wherever NIRUVAULT
-is on; `niruvault library off` (or `nirudaw_library = false`) turns it off
-for one computer.
+explorer's favourites (`media-stars.txt`, one item per sound), strip kits
+(`kits/*.json`), NIRUSMARTEQ's own styles
+(`~/.config/nirux-audio/nirusmarteq/styles/*.toml`; NIRUSMARTEQ and NIRUEQ
+user presets are plugin presets) and the desk settings (time display,
+snap, the Edit split, follow, the Mix view look per screen, where the
+CONSOLE shows its returns, RIPPLE and the colour rules). It is on wherever
+NIRUVAULT is on; `niruvault library off` (or `nirudaw_library = false`)
+turns it off for one computer.
+
+The reference songs of NIRUDAW's reference library
+(`~/.config/nirudaw/references/`, the songs and `library.json` with their
+loop regions) come with it as a library of their own,
+`nirudaw-references`: synced as the folder it is, so songs of any size
+travel (the per item limit of 8 MB of the NIRUDAW library does not apply)
+and take no second copy on disk. Never synced: a project's record journal
+(`recjournal.json`, this computer's takes) and the second copy folder
+(`second_copy` in settings.json).
 
 - **Per item:** each preset, template, phrase, key or setting is one item.
   When two computers changed the same item, the newer change wins and the

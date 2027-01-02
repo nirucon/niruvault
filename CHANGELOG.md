@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.2 (2027-01-02)
+
+- The NIRUDAW library (for NIRUDAW 1.20) also keeps the strip kits
+  (`~/.config/nirudaw/kits/*.json`, one item per kit) and NIRUSMARTEQ's
+  own styles (`~/.config/nirux-audio/nirusmarteq/styles/*.toml`, one item
+  per style) the same on every computer. NIRUSMARTEQ and NIRUEQ user
+  presets were already in as plugin presets.
+- NIRUDAW's reference songs (`~/.config/nirudaw/references/`, the songs
+  and `library.json` with their loop regions) are a library of their own,
+  `nirudaw-references`, on with the NIRUDAW library: synced as the folder
+  it is, so songs of any size travel (the library's 8 MB per item does
+  not apply) without a second copy in the mirror.
+- Never synced: a project's record journal (`recjournal.json`, with this
+  computer's take paths) is always left out of project sync, and
+  settings.json `second_copy` stays on each computer (listed by
+  `niruvault library status`).
+
 ## 0.3.1 (2027-01-02)
 
 - The NIRUDAW library (for NIRUDAW 1.19) also keeps the action chains

@@ -316,7 +316,24 @@ impl Config {
                 exclude: vec![],
             });
         }
+        if let Some(r) = self.references_root() {
+            self.roots.push(r);
+        }
         self
+    }
+
+    /// NIRUDAW's reference songs as a library of their own (with the
+    /// NIRUDAW library, and not when the config names that root itself).
+    pub fn references_root(&self) -> Option<Root> {
+        (self.nirudaw_library && self.root(crate::userlib::REFS_ID).is_none()).then(|| Root {
+            name: crate::userlib::REFS_ID.into(),
+            path: crate::userlib::Dirs::here()
+                .references()
+                .to_string_lossy()
+                .to_string(),
+            kind: RootKind::Library,
+            exclude: vec![],
+        })
     }
 }
 
@@ -342,6 +359,16 @@ mod tests {
         assert!(c.pull_new);
         assert!(c.nirudaw_library, "the NIRUDAW library is on by default");
         assert!(c.check().is_ok());
+        // The reference songs come with it, as a library of their own.
+        let w = c.clone().with_userlib();
+        let r = w.root(crate::userlib::REFS_ID).expect("references");
+        assert_eq!(r.kind, RootKind::Library);
+        assert!(r.path.ends_with("nirudaw/references"), "{}", r.path);
+        let off = Config {
+            nirudaw_library: false,
+            ..c.clone()
+        };
+        assert!(off.with_userlib().root(crate::userlib::REFS_ID).is_none());
         let bad: Config = toml::from_str("enabled = true\nserver = \"y\"\n").unwrap();
         assert!(bad.check().is_err());
     }

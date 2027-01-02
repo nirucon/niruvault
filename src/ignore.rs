@@ -20,6 +20,9 @@ pub const DEFAULTS: &[&str] = &[
     "Thumbs.db",
     ".Trash-*/",
     "lost+found/",
+    // NIRUDAW's record journal (1.20): the takes of one computer, with its
+    // paths; every computer keeps its own (it is never a project's).
+    "recjournal.json",
 ];
 
 #[derive(Clone, Debug, Default)]
@@ -159,6 +162,10 @@ mod tests {
         assert!(!r.ignored("Media/ÅÄÖ take 1.wav", false));
         assert!(!r.ignored("_Peaks", false));
         assert!(!Rules::new(true).ignored("TEST.RPP-bak", false));
+        // NIRUDAW's record journal stays on each computer.
+        assert!(r.ignored("recjournal.json", false));
+        assert!(r.ignored("Song/recjournal.json", false));
+        assert!(!r.ignored("Song/project.json", false));
     }
 
     #[test]

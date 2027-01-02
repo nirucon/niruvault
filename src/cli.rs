@@ -836,6 +836,11 @@ fn library(p: &[String], rest: &[String], json_out: bool) -> i32 {
                     s.live.display()
                 );
             }
+            println!(
+                "  {:<18}       reference songs and their loop regions, as a library of its own ({})",
+                userlib::REFS_ID,
+                d.references().display()
+            );
             println!("Never synced (this computer's):");
             for (f, why) in userlib::MACHINE_FILES {
                 println!("  {f}: {why}");
